@@ -1070,23 +1070,47 @@ function parseIpRating(bodyOther, build) {
   if (matches.length === 0) return "";
   return [...new Set(matches.map((m) => m[1].toUpperCase()))].join(" / ");
 }
+var UI_SKIN_PATTERN = /\b(One UI|HyperOS|MIUI|MagicOS|Magic UI|XOS|HiOS|itel OS|ColorOS|OxygenOS|Realme UI|Funtouch(?: OS)?|OriginOS|Nothing OS|MyUX|My UI|Hello UI|EMUI|HarmonyOS NEXT|Flyme(?: OS| AIOS)?|ZUI|MyOS|Nebula AIOS|RedMagic OS|ROG UI|ZenUI|JoyUI|AQUOS|Xperia UI)\s*(?:[\d.]+(?:\s*(?:Go|Lite|Mini|Pro|Core))?)?/gi;
 function sanitizeOs(rawOs, brandSlug) {
-  const cleaned = cleanText(rawOs);
+  let cleaned = cleanText(rawOs);
   if (!cleaned) {
     return brandSlug === "apple" ? "iOS" : "";
   }
-  if (brandSlug === "apple") {
-    const appleMatch = cleaned.match(/\b(iPadOS|iOS)\s*[\d.]+(?:[^,;]*)?/i);
-    if (appleMatch) return cleanText(appleMatch[0]);
-    return cleaned.replace(/\bAndroid\b/gi, "").replace(/\s+/g, " ").trim();
+  const isApple = brandSlug === "apple" || /\b(iPadOS|iOS)\s*[\d.]+/i.test(cleaned) && !/\bAndroid\s*[\d.]+/i.test(cleaned);
+  const isHarmony = /\bHarmonyOS\b/i.test(cleaned) && !/\bAndroid\s*[\d.]+/i.test(cleaned);
+  if (isApple) {
+    cleaned = cleaned.replace(/\bAndroid\b/gi, "").replace(/\s+/g, " ").trim();
+  } else if (isHarmony) {
+    cleaned = cleaned.replace(/\b(Android|iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
+  } else if (/\bAndroid\b/i.test(cleaned)) {
+    cleaned = cleaned.replace(/\b(iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
   }
-  if (/\bHarmonyOS\b/i.test(cleaned) && !/\bAndroid\b/i.test(cleaned)) {
-    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
+  cleaned = cleaned.replace(/,\s*,+/g, ", ").replace(/^\s*[,;]+\s*/, "").trim();
+  const primaryFamilyRe = isApple ? /\b(iPadOS|iOS)\s*([\d.]+(?:\s*\(Go edition\))?)/i : isHarmony ? /\b(HarmonyOS(?:\s*NEXT)?)\s*([\d.]+)/i : /\b(Android)\s*([\d.]+(?:\s*\(Go edition\))?)/i;
+  const primaryMatch = cleaned.match(primaryFamilyRe);
+  if (!primaryMatch) {
+    return cleaned;
   }
-  if (/\bAndroid\b/i.test(cleaned)) {
-    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
+  const familyName = primaryMatch[1];
+  const initialVersion = `${familyName} ${cleanText(primaryMatch[2])}`;
+  let targetVersion = "";
+  const upgradeTargetMatch = cleaned.match(
+    /\b(?:upgradable|planned upgrade)\s+to\s+(?:(Android|iPadOS|iOS|HarmonyOS(?:\s*NEXT)?)\s*)?([\d.]+)/i
+  );
+  if (upgradeTargetMatch) {
+    const targetFamily = upgradeTargetMatch[1] || familyName;
+    targetVersion = `${targetFamily} ${cleanText(upgradeTargetMatch[2])}`;
   }
-  return cleaned;
+  const policyMatch = cleaned.match(
+    /\bup\s+to\s+\d+\s+(?:major\s+)?(?:Android|OS|iOS|iPadOS|HarmonyOS)?\s*(?:upgrades?|updates?)(?:\s*\([^)]*\))?/i
+  );
+  const upgradePolicy = policyMatch ? cleanText(policyMatch[0]) : "";
+  const skins = [...cleaned.matchAll(UI_SKIN_PATTERN)].map((m) => cleanText(m[0])).filter((s) => s.toLowerCase() !== familyName.toLowerCase()).filter((s) => !/^harmonyos\b/i.test(s) || !isHarmony);
+  const uniqueSkins = [...new Set(skins)];
+  const versionRange = targetVersion && targetVersion.toLowerCase() !== initialVersion.toLowerCase() ? `${initialVersion} \u2192 ${targetVersion}` : initialVersion;
+  const skinPart = uniqueSkins.length > 0 ? ` (${uniqueSkins.join(", ")})` : "";
+  const policyPart = upgradePolicy ? ` \u2022 ${upgradePolicy}` : "";
+  return `${versionRange}${skinPart}${policyPart}`.trim();
 }
 function parseChipsetDetails(chipset) {
   const codeMatch = chipset.match(

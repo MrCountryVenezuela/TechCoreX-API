@@ -122,33 +122,89 @@ function parseIpRating(bodyOther: string, build: string): string {
   return [...new Set(matches.map((m) => m[1].toUpperCase()))].join(' / ');
 }
 
+const UI_SKIN_PATTERN =
+  /\b(One UI|HyperOS|MIUI|MagicOS|Magic UI|XOS|HiOS|itel OS|ColorOS|OxygenOS|Realme UI|Funtouch(?: OS)?|OriginOS|Nothing OS|MyUX|My UI|Hello UI|EMUI|HarmonyOS NEXT|Flyme(?: OS| AIOS)?|ZUI|MyOS|Nebula AIOS|RedMagic OS|ROG UI|ZenUI|JoyUI|AQUOS|Xperia UI)\s*(?:[\d.]+(?:\s*(?:Go|Lite|Mini|Pro|Core))?)?/gi;
+
 /**
- * Sanitizes OS string so families are never mixed (e.g., never returns "Android iOS").
+ * Formats the full OS lifecycle from factory version to latest upgradable version
+ * plus major upgrade policy and UI skin (e.g. "Android 13 → Android 15 (HyperOS 2) • up to 4 major Android upgrades").
+ * Never prefixes iOS, iPadOS, or HarmonyOS devices with "Android".
  */
 function sanitizeOs(rawOs: string, brandSlug: string): string {
-  const cleaned = cleanText(rawOs);
+  let cleaned = cleanText(rawOs);
   if (!cleaned) {
     return brandSlug === 'apple' ? 'iOS' : '';
   }
 
-  // Keep Apple strictly on iOS / iPadOS without stray Android mentions.
-  if (brandSlug === 'apple') {
-    const appleMatch = cleaned.match(/\b(iPadOS|iOS)\s*[\d.]+(?:[^,;]*)?/i);
-    if (appleMatch) return cleanText(appleMatch[0]);
-    return cleaned.replace(/\bAndroid\b/gi, '').replace(/\s+/g, ' ').trim();
+  // Detect primary OS family so conflicting stray prefixes are always stripped.
+  const isApple =
+    brandSlug === 'apple' ||
+    (/\b(iPadOS|iOS)\s*[\d.]+/i.test(cleaned) && !/\bAndroid\s*[\d.]+/i.test(cleaned));
+  const isHarmony =
+    /\bHarmonyOS\b/i.test(cleaned) && !/\bAndroid\s*[\d.]+/i.test(cleaned);
+
+  if (isApple) {
+    cleaned = cleaned.replace(/\bAndroid\b/gi, '').replace(/\s+/g, ' ').trim();
+  } else if (isHarmony) {
+    cleaned = cleaned
+      .replace(/\b(Android|iPadOS|iOS)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  } else if (/\bAndroid\b/i.test(cleaned)) {
+    cleaned = cleaned.replace(/\b(iPadOS|iOS)\b/gi, '').replace(/\s+/g, ' ').trim();
   }
 
-  // For Huawei HarmonyOS devices, drop conflicting iOS/Android noise if clearly HarmonyOS.
-  if (/\bHarmonyOS\b/i.test(cleaned) && !/\bAndroid\b/i.test(cleaned)) {
-    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, '').replace(/\s+/g, ' ').trim();
+  // Normalize separator punctuation after stripping tokens.
+  cleaned = cleaned.replace(/,\s*,+/g, ', ').replace(/^\s*[,;]+\s*/, '').trim();
+
+  // Extract primary OS family + initial factory version (e.g. "Android 13", "iOS 16", "iPadOS 17.5", "HarmonyOS 4.2")
+  const primaryFamilyRe = isApple
+    ? /\b(iPadOS|iOS)\s*([\d.]+(?:\s*\(Go edition\))?)/i
+    : isHarmony
+      ? /\b(HarmonyOS(?:\s*NEXT)?)\s*([\d.]+)/i
+      : /\b(Android)\s*([\d.]+(?:\s*\(Go edition\))?)/i;
+
+  const primaryMatch = cleaned.match(primaryFamilyRe);
+  if (!primaryMatch) {
+    return cleaned;
   }
 
-  // For Android devices, strip any erroneous iOS/iPadOS tokens.
-  if (/\bAndroid\b/i.test(cleaned)) {
-    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, '').replace(/\s+/g, ' ').trim();
+  const familyName = primaryMatch[1];
+  const initialVersion = `${familyName} ${cleanText(primaryMatch[2])}`;
+
+  // Extract target upgrade version: e.g. "upgradable to Android 15", "upgradable to iOS 18.3", "upgradable to 15"
+  let targetVersion = '';
+  const upgradeTargetMatch = cleaned.match(
+    /\b(?:upgradable|planned upgrade)\s+to\s+(?:(Android|iPadOS|iOS|HarmonyOS(?:\s*NEXT)?)\s*)?([\d.]+)/i,
+  );
+  if (upgradeTargetMatch) {
+    const targetFamily = upgradeTargetMatch[1] || familyName;
+    targetVersion = `${targetFamily} ${cleanText(upgradeTargetMatch[2])}`;
   }
 
-  return cleaned;
+  // Extract major upgrade promise: e.g. "up to 7 major Android upgrades", "up to 4 major OS updates"
+  const policyMatch = cleaned.match(
+    /\bup\s+to\s+\d+\s+(?:major\s+)?(?:Android|OS|iOS|iPadOS|HarmonyOS)?\s*(?:upgrades?|updates?)(?:\s*\([^)]*\))?/i,
+  );
+  const upgradePolicy = policyMatch ? cleanText(policyMatch[0]) : '';
+
+  // Extract UI customization layer(s) (One UI, HyperOS, MagicOS, XOS, ColorOS, OxygenOS, etc.)
+  const skins = [...cleaned.matchAll(UI_SKIN_PATTERN)]
+    .map((m) => cleanText(m[0]))
+    .filter((s) => s.toLowerCase() !== familyName.toLowerCase())
+    .filter((s) => !/^harmonyos\b/i.test(s) || !isHarmony);
+  const uniqueSkins = [...new Set(skins)];
+
+  // Build clean lifecycle string: "Android 13 → Android 15 (HyperOS 2) • up to 4 major Android upgrades"
+  const versionRange =
+    targetVersion && targetVersion.toLowerCase() !== initialVersion.toLowerCase()
+      ? `${initialVersion} → ${targetVersion}`
+      : initialVersion;
+
+  const skinPart = uniqueSkins.length > 0 ? ` (${uniqueSkins.join(', ')})` : '';
+  const policyPart = upgradePolicy ? ` • ${upgradePolicy}` : '';
+
+  return `${versionRange}${skinPart}${policyPart}`.trim();
 }
 
 function parseChipsetDetails(chipset: string): {
