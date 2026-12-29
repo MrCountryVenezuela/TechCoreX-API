@@ -1,4 +1,5 @@
 import { BRANDS, getBrandBySlug, toBrandDto } from '../config/brands.js';
+import { isExcludedDevice } from '../config/deviceFilter.js';
 import { resolveRegionalNote } from '../config/countries.js';
 import type { BrandDto, DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import {
@@ -16,13 +17,9 @@ import {
   hrefToSlug,
   inferBrandSlugsFromQuery,
 } from './gsmarenaScraper.js';
-import { UpstreamError, runWithConcurrency } from './httpClient.js';
+import { UpstreamError } from './httpClient.js';
 import { buildSummaryDeviceDto } from './specParser.js';
 
-const ENRICH_BUDGET_MS = 9000;
-const ENRICH_CONCURRENCY = 4;
-const LATEST_ENRICH_LIMIT = 12;
-const BRAND_ENRICH_LIMIT = 10;
 const PAGE_SIZE = 20;
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
@@ -32,81 +29,52 @@ function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
 }
 
 /**
- * Enriches listing summaries with full 24h-cached DeviceDto specs using bounded concurrency
- * and a strict 9-second wall-clock deadline to stay safely within Retrofit's 15s readTimeout.
+ * Instant listing mapper: NEVER makes extra HTTP requests per device.
+ * Reuses any already-cached 24h deep detail entry if present; otherwise builds
+ * a fast summary DTO with `deviceType: "phone" | "tablet"`.
  */
-async function enrichSummaries(
+function mapSummariesInstant(
   summaries: RawDeviceSummary[],
-  options: { isLatest?: boolean; enrichLimit: number; budgetMs?: number },
-): Promise<DeviceDto[]> {
-  const budgetMs = options.budgetMs ?? ENRICH_BUDGET_MS;
-  const targets = summaries.slice(0, options.enrichLimit);
-  const rest = summaries.slice(options.enrichLimit);
-
-  const enrichedTargets = await runWithConcurrency(
-    targets,
-    ENRICH_CONCURRENCY,
-    budgetMs,
-    async (summary, remainingMs) => {
-      const result = await cacheService.getOrLoad<DeviceDto>(
-        `device:${summary.slug}`,
-        TTL_DEVICE_SECONDS,
-        () =>
-          fetchDeviceBySlug(summary.slug, {
-            hintBrandSlug: summary.brandSlug,
-            timeoutMs: Math.max(1500, Math.min(4500, remainingMs - 200)),
-          }),
-      );
-      return options.isLatest !== undefined
-        ? { ...result.value, is_latest: options.isLatest }
-        : result.value;
-    },
-  );
-
-  const merged: DeviceDto[] = targets.map((summary, idx) => {
-    const detailed = enrichedTargets[idx];
-    if (detailed) return detailed;
-    return buildSummaryDeviceDto(summary, { isLatest: options.isLatest });
-  });
-
-  // For remaining items beyond the enrichment cap, still reuse 24h cache if already warm!
-  for (const summary of rest) {
+  options?: { isLatest?: boolean },
+): DeviceDto[] {
+  return summaries.map((summary) => {
     const cached = cacheService.get<DeviceDto>(`device:${summary.slug}`);
     if (cached) {
-      merged.push(
-        options.isLatest !== undefined
-          ? { ...cached.value, is_latest: options.isLatest }
-          : cached.value,
-      );
-    } else {
-      merged.push(buildSummaryDeviceDto(summary, { isLatest: options.isLatest }));
+      return options?.isLatest !== undefined
+        ? { ...cached.value, is_latest: options.isLatest }
+        : cached.value;
     }
-  }
-
-  return merged;
+    return buildSummaryDeviceDto(summary, { isLatest: options?.isLatest });
+  });
 }
 
 export async function getAllBrands(): Promise<CacheResult<BrandDto[]>> {
-  return cacheService.getOrLoad<BrandDto[]>('brands:all', TTL_LIST_SECONDS, async () => {
-    let makers: Record<string, { path: string; deviceCount: number }> = {};
-    try {
-      makers = await fetchMakersDirectory();
-    } catch {
-      // Serve canonical 40-brand list with fallback counts if makers.php3 is temporarily unreachable.
-    }
-
-    return BRANDS.map((brand) => {
-      if (brand.parentBrandSlug) {
-        // Sub-brands share the parent maker entry; report a sensible proportional estimate if unknown.
-        const parentCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount ?? 0;
-        const estimated =
-          parentCount > 0 ? Math.max(brand.defaultCount, Math.round(parentCount * 0.25)) : brand.defaultCount;
-        return toBrandDto(brand, estimated);
+  return cacheService.getOrLoad<BrandDto[]>(
+    'brands:all',
+    TTL_LIST_SECONDS,
+    async () => {
+      let makers: Record<string, { path: string; deviceCount: number }> = {};
+      try {
+        makers = await fetchMakersDirectory();
+      } catch {
+        // Serve canonical 40-brand list with fallback counts if makers.php3 is temporarily unreachable.
       }
-      const makerCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount;
-      return toBrandDto(brand, makerCount && makerCount > 0 ? makerCount : brand.defaultCount);
-    });
-  });
+
+      return BRANDS.map((brand) => {
+        if (brand.parentBrandSlug) {
+          const parentCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount ?? 0;
+          const estimated =
+            parentCount > 0
+              ? Math.max(brand.defaultCount, Math.round(parentCount * 0.25))
+              : brand.defaultCount;
+          return toBrandDto(brand, estimated);
+        }
+        const makerCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount;
+        return toBrandDto(brand, makerCount && makerCount > 0 ? makerCount : brand.defaultCount);
+      });
+    },
+    { swr: true },
+  );
 }
 
 export async function getDevicesByBrand(
@@ -125,12 +93,9 @@ export async function getDevicesByBrand(
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
-      return enrichSummaries(listing.items, {
-        enrichLimit: safePage === 1 ? BRAND_ENRICH_LIMIT : 4,
-        budgetMs: ENRICH_BUDGET_MS,
-      });
+      return mapSummariesInstant(listing.items);
     },
-    { shouldCache: (items) => items.length > 0 },
+    { shouldCache: (items) => items.length > 0, swr: true },
   );
 
   return {
@@ -145,13 +110,9 @@ export async function getLatestDevices(countryCode?: string): Promise<CacheResul
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchLatestListing();
-      return enrichSummaries(listing.slice(0, 24), {
-        isLatest: true,
-        enrichLimit: LATEST_ENRICH_LIMIT,
-        budgetMs: ENRICH_BUDGET_MS,
-      });
+      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true });
     },
-    { shouldCache: (items) => items.length > 0 },
+    { shouldCache: (items) => items.length > 0, swr: true },
   );
 
   return {
@@ -171,12 +132,16 @@ function matchAndRankDevices(devices: DeviceDto[], query: string): DeviceDto[] {
   const scored: Array<{ device: DeviceDto; score: number }> = [];
 
   for (const device of devices) {
+    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug)) {
+      continue;
+    }
+
     const model = device.model_name.toLowerCase();
     const brand = device.brand_name.toLowerCase();
     const chipset = device.chipset.toLowerCase();
     const cpu = device.cpu_architecture.toLowerCase();
     const gpu = device.gpu.toLowerCase();
-    const haystack = `${brand} ${model} ${chipset} ${cpu} ${gpu} ${device.slug}`;
+    const haystack = `${brand} ${model} ${chipset} ${cpu} ${gpu} ${device.slug} ${device.deviceType}`;
 
     if (!tokens.every((t) => haystack.includes(t))) continue;
 
@@ -235,19 +200,16 @@ export async function searchDevices(
     cacheKey,
     TTL_SEARCH_SECONDS,
     async () => {
-      // 1. First warm any brand listings clearly implied by the query (e.g., "iphone" -> apple).
+      // 1. Warm only brand listings clearly implied by the query (no per-device scraping!).
       const inferredBrands = inferBrandSlugsFromQuery(trimmed).slice(0, 2);
       if (inferredBrands.length > 0) {
-        await Promise.allSettled(
-          inferredBrands.map((slug) => getDevicesByBrand(slug, 1)),
-        );
+        await Promise.allSettled(inferredBrands.map((slug) => getDevicesByBrand(slug, 1)));
       }
 
       // 2. Match against all cached 24h specs + 6h brand/latest listings.
       let ranked = matchAndRankDevices(collectCachedDevices(), trimmed);
 
-      // 3. If empty/sparse on a cold cache or chipset query, warm latest + major brand pages
-      // (zero Turnstile-gated endpoints touched).
+      // 3. If sparse on a cold instance, fetch lightweight listings (single request per brand).
       if (ranked.length < 3) {
         const warmupTasks: Array<Promise<unknown>> = [getLatestDevices()];
         if (CHIPSET_QUERY_RE.test(trimmed)) {
@@ -270,18 +232,24 @@ export async function searchDevices(
       const start = (safePage - 1) * PAGE_SIZE;
       return ranked.slice(start, start + PAGE_SIZE);
     },
-    { shouldCache: (items) => items.length > 0 },
+    { shouldCache: (items) => items.length > 0, swr: true },
   );
 }
 
+/**
+ * Deep hardware scraping runs EXCLUSIVELY here (cached 24h + stale-while-revalidate).
+ */
 export async function getDeviceDetail(
   slug: string,
   countryCode?: string,
 ): Promise<CacheResult<DeviceDto>> {
   const normalized = hrefToSlug(slug);
   const key = `device:${normalized}`;
-  const result = await cacheService.getOrLoad<DeviceDto>(key, TTL_DEVICE_SECONDS, () =>
-    fetchDeviceBySlug(normalized),
+  const result = await cacheService.getOrLoad<DeviceDto>(
+    key,
+    TTL_DEVICE_SECONDS,
+    () => fetchDeviceBySlug(normalized),
+    { swr: true },
   );
 
   return {

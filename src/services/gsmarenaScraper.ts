@@ -6,6 +6,7 @@ import {
   resolveSupportedBrand,
   type BrandDefinition,
 } from '../config/brands.js';
+import { detectDeviceType, isExcludedDevice } from '../config/deviceFilter.js';
 import type { DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
 import { fetchHtml, UpstreamError } from './httpClient.js';
@@ -81,6 +82,10 @@ function parseDeviceList(
         ? `${hintBrand.parentBrandSlug ? hintBrand.gsmarenaMakerName : hintBrand.name} ${rawName}`
         : rawName;
 
+    if (isExcludedDevice(effectiveRawName, href, tooltip)) {
+      return;
+    }
+
     if (requiredBrand && !matchesBrandRule(requiredBrand, effectiveRawName)) {
       return;
     }
@@ -103,6 +108,7 @@ function parseDeviceList(
       brandSlug: resolvedBrand.slug,
       brandName: resolvedBrand.name,
       modelName: normalizeModelName(rawName, resolvedBrand),
+      deviceType: detectDeviceType(effectiveRawName, tooltip),
       accentHex: resolvedBrand.accentHex,
       cameraStyle: resolvedBrand.cameraStyle,
     });
@@ -252,25 +258,13 @@ export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
     }
   };
 
-  // Primary source: GSMArena homepage "Latest devices" and "In stores now" modules.
+  // Primary source: GSMArena homepage "Latest devices" and "In stores now" modules
+  // (fast, public, not Turnstile-gated).
   const homeHtml = await fetchHtml(`${BASE_URL}/`, { referer: `${BASE_URL}/` });
   const $home = loadHtml(homeHtml);
 
   pushUnique(parseDeviceList($home, '.module-latest a.module-phones-link'));
   pushUnique(parseDeviceList($home, '.module-phones a.module-phones-link'));
-
-  // Secondary source: recent phones listing if homepage yielded too few supported brands.
-  if (combined.length < 15) {
-    try {
-      const resultsHtml = await fetchHtml(`${BASE_URL}/results.php3`, {
-        referer: `${BASE_URL}/`,
-      });
-      const $results = loadHtml(resultsHtml);
-      pushUnique(parseDeviceList($results, '.makers ul li a'));
-    } catch {
-      // Keep homepage results if secondary request fails.
-    }
-  }
 
   return combined;
 }
@@ -292,7 +286,7 @@ export function inferBrandSlugsFromQuery(query: string): string[] {
   }
 
   const familyAliases: Array<[RegExp, string]> = [
-    [/\b(iphone|airpods|ios)\b/i, 'apple'],
+    [/\b(iphone|ipad|ios|ipados)\b/i, 'apple'],
     [/\bgalaxy\b/i, 'samsung'],
     [/\bpixel\b/i, 'google'],
     [/\b(edge|razr|moto\s*[ge])\b/i, 'motorola'],
@@ -375,6 +369,17 @@ export async function fetchDeviceBySlug(
 
   if (!parsed) {
     throw new UpstreamError(`Could not parse device specifications for "${slug}"`, 502, false);
+  }
+
+  if (
+    isExcludedDevice(`${parsed.brand_name} ${parsed.model_name}`, normalizedSlug, parsed.os_and_ui) ||
+    /\b(watchos|wear\s*os)\b/i.test(parsed.os_and_ui)
+  ) {
+    throw new UpstreamError(
+      `Device "${slug}" is excluded (only phones and tablets are supported)`,
+      404,
+      false,
+    );
   }
 
   return parsed;

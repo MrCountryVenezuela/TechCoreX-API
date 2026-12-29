@@ -36,7 +36,7 @@ class CacheService {
     const entry: StoredEntry<T> = { value, storedAtMs: Date.now() };
     this.cache.set(key, entry, ttlSeconds);
 
-    // Keep bounded stale copy for resilient fallback if upstream rate-limits later.
+    // Keep bounded stale copy for SWR + resilient fallback if upstream rate-limits later.
     if (this.staleStore.has(key)) {
       this.staleStore.delete(key);
     }
@@ -54,33 +54,15 @@ class CacheService {
     return this.staleStore.get(key) as StoredEntry<T> | undefined;
   }
 
-  /**
-   * Resolves a cache key using node-cache + single-flight request coalescing +
-   * stale fallback on upstream errors.
-   */
-  async getOrLoad<T>(
+  private triggerRefresh<T>(
     key: string,
     ttlSeconds: number,
     loader: () => Promise<T>,
     options?: { shouldCache?: (value: T) => boolean },
-  ): Promise<CacheResult<T>> {
-    const cached = this.get<T>(key);
-    if (cached) {
-      return {
-        value: cached.value,
-        cacheStatus: 'HIT',
-        storedAtMs: cached.storedAtMs,
-      };
-    }
-
+  ): Promise<StoredEntry<T>> {
     const existingPromise = this.inFlight.get(key) as Promise<StoredEntry<T>> | undefined;
     if (existingPromise) {
-      const entry = await existingPromise;
-      return {
-        value: entry.value,
-        cacheStatus: 'HIT',
-        storedAtMs: entry.storedAtMs,
-      };
+      return existingPromise;
     }
 
     const loadPromise = (async (): Promise<StoredEntry<T>> => {
@@ -93,9 +75,49 @@ class CacheService {
     })();
 
     this.inFlight.set(key, loadPromise);
+    loadPromise.finally(() => {
+      this.inFlight.delete(key);
+    });
+
+    return loadPromise;
+  }
+
+  /**
+   * Resolves a cache key using node-cache + single-flight request coalescing +
+   * stale-while-revalidate (serves stale immediately and refreshes in background).
+   */
+  async getOrLoad<T>(
+    key: string,
+    ttlSeconds: number,
+    loader: () => Promise<T>,
+    options?: { shouldCache?: (value: T) => boolean; swr?: boolean },
+  ): Promise<CacheResult<T>> {
+    const cached = this.get<T>(key);
+    if (cached) {
+      return {
+        value: cached.value,
+        cacheStatus: 'HIT',
+        storedAtMs: cached.storedAtMs,
+      };
+    }
+
+    // Stale-while-revalidate: serve last known value instantly and revalidate in background.
+    if (options?.swr !== false) {
+      const stale = this.getStale<T>(key);
+      if (stale) {
+        void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
+          // Keep stale copy silently if background revalidation fails.
+        });
+        return {
+          value: stale.value,
+          cacheStatus: 'STALE',
+          storedAtMs: stale.storedAtMs,
+        };
+      }
+    }
 
     try {
-      const entry = await loadPromise;
+      const entry = await this.triggerRefresh(key, ttlSeconds, loader, options);
       return {
         value: entry.value,
         cacheStatus: 'MISS',
@@ -111,8 +133,6 @@ class CacheService {
         };
       }
       throw error;
-    } finally {
-      this.inFlight.delete(key);
     }
   }
 
@@ -132,6 +152,7 @@ class CacheService {
     return {
       keys: this.cache.keys().length,
       staleKeys: this.staleStore.size,
+      inFlight: this.inFlight.size,
       hits: raw.hits,
       misses: raw.misses,
     };

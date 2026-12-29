@@ -589,27 +589,10 @@ var CacheService = class {
   getStale(key) {
     return this.staleStore.get(key);
   }
-  /**
-   * Resolves a cache key using node-cache + single-flight request coalescing +
-   * stale fallback on upstream errors.
-   */
-  async getOrLoad(key, ttlSeconds, loader, options) {
-    const cached = this.get(key);
-    if (cached) {
-      return {
-        value: cached.value,
-        cacheStatus: "HIT",
-        storedAtMs: cached.storedAtMs
-      };
-    }
+  triggerRefresh(key, ttlSeconds, loader, options) {
     const existingPromise = this.inFlight.get(key);
     if (existingPromise) {
-      const entry = await existingPromise;
-      return {
-        value: entry.value,
-        cacheStatus: "HIT",
-        storedAtMs: entry.storedAtMs
-      };
+      return existingPromise;
     }
     const loadPromise = (async () => {
       const value = await loader();
@@ -620,8 +603,38 @@ var CacheService = class {
       return { value, storedAtMs: Date.now() };
     })();
     this.inFlight.set(key, loadPromise);
+    loadPromise.finally(() => {
+      this.inFlight.delete(key);
+    });
+    return loadPromise;
+  }
+  /**
+   * Resolves a cache key using node-cache + single-flight request coalescing +
+   * stale-while-revalidate (serves stale immediately and refreshes in background).
+   */
+  async getOrLoad(key, ttlSeconds, loader, options) {
+    const cached = this.get(key);
+    if (cached) {
+      return {
+        value: cached.value,
+        cacheStatus: "HIT",
+        storedAtMs: cached.storedAtMs
+      };
+    }
+    if (options?.swr !== false) {
+      const stale = this.getStale(key);
+      if (stale) {
+        void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
+        });
+        return {
+          value: stale.value,
+          cacheStatus: "STALE",
+          storedAtMs: stale.storedAtMs
+        };
+      }
+    }
     try {
-      const entry = await loadPromise;
+      const entry = await this.triggerRefresh(key, ttlSeconds, loader, options);
       return {
         value: entry.value,
         cacheStatus: "MISS",
@@ -637,8 +650,6 @@ var CacheService = class {
         };
       }
       throw error;
-    } finally {
-      this.inFlight.delete(key);
     }
   }
   valuesWithPrefix(prefix) {
@@ -656,12 +667,113 @@ var CacheService = class {
     return {
       keys: this.cache.keys().length,
       staleKeys: this.staleStore.size,
+      inFlight: this.inFlight.size,
       hits: raw.hits,
       misses: raw.misses
     };
   }
 };
 var cacheService = new CacheService();
+
+// src/config/deviceFilter.ts
+var EXCLUDED_NAME_PATTERNS = [
+  /\bwatch(es|\d+)?\b/i,
+  /\bsmartwatch\d*\b/i,
+  /\bband\s*\d*/i,
+  /\bmi\s*band\b/i,
+  /\bgear\s*(s\d|fit|live|iconx|vr|360)?\b/i,
+  /\bfit\s*\d+\b/i,
+  /\bgalaxy\s*fit\d*\b/i,
+  /\bbuds\d*(\s*\d|\s*pro|\s*fe|\s*live|\s*air|\s*lite|\s*studio|\s*t)?\b/i,
+  /\bairpods\d*\b/i,
+  /\bfreebuds\d*\b/i,
+  /\bfreeclip\d*\b/i,
+  /\benco\b/i,
+  /\bpods\d*\b/i,
+  /\bearbuds?\d*\b/i,
+  /\bheadphones?\b/i,
+  /\bheadset\b/i,
+  /\bneckband\b/i,
+  /\bring\d*(\s*\d|\s*air|\s*pro|\s*gen)?\b/i,
+  /\bsmart\s*ring\b/i,
+  /\b(matebook|magicbook|galaxy\s*book|redmibook|thinkbook|macbook|chromebook|zenbook|vivobook|laptop|notebook|ultrabook)\d*\b/i,
+  /\bbook\s*(\d+|pro|ultra|edge|flex|alpha|go|s)\b/i,
+  /\brouter\b/i,
+  /\bmodem\b/i,
+  /\bcpe\b/i,
+  /\bhotspot\b/i,
+  /\bmifi\b/i,
+  /\b(smart\s*)?tv\b/i,
+  /\btelevision\b/i,
+  /\bprojector\b/i,
+  /\bmonitor\b/i,
+  /\bsoundbar\b/i,
+  /\bspeaker\b/i,
+  /\bhomepod\b/i,
+  /\bglasses\b/i,
+  /\bairtag\b/i,
+  /\bsmarttag\b/i,
+  /\btracker\b/i,
+  /\bpencil\b/i,
+  /\bstylus\b/i,
+  /\bkeyboard\b/i,
+  /\bcharger\b/i,
+  /\bpower\s*bank\b/i,
+  /\bvision\s*pro\b/i,
+  /\bvr\b/i,
+  /\bxr\b/i
+];
+var EXCLUDED_TOOLTIP_PATTERNS = [
+  /\b(smartwatch|fitness\s+band|wireless\s+earbuds|smart\s+ring|laptop|router|television)\b/i,
+  /\bwatchos\b/i,
+  /\bwear\s*os\b/i
+];
+var TABLET_PATTERNS = [
+  /\bipad\b/i,
+  /\bgalaxy\s*tab\b/i,
+  /\bmatepad\b/i,
+  /\blegion\s*tab\b/i,
+  /\b(xiaomi|redmi|poco|oppo|oneplus|realme|vivo|honor|iqoo|lenovo|huawei|tcl|doogee|blackview|ulefone|tecno|infinix|itel|sharp|sony|htc|nokia|motorola|moto|blu|lava|lg|zte|nubia|redmagic|asus)\s+(pad|tab|slate)\b/i,
+  /\bpad(\s*(pro|air|ultra|max|mini|lite|se|go|fe|neo|\d|plus|\+))+\b/i,
+  /\btab(\s*(pro|air|ultra|max|mini|lite|se|go|fe|neo|s\d|a\d|m\d|p\d|\d|plus|\+))+\b/i,
+  /\b(pad|tab)\d+\b/i,
+  /\bpixel\s*tablet\b/i,
+  /\btablet\b/i,
+  /\bmediapad\b/i,
+  /\bmagicpad\b/i,
+  /\bzenpad\b/i,
+  /\bxperia\s*z?\d*\s*tablet\b/i,
+  /\bnokia\s*t\d{2}\b/i,
+  /\bnxtpaper\s*\d{2}\b/i,
+  /\bideatab\b/i,
+  /\byoga\s*tab\b/i
+];
+function isExcludedDevice(rawName, href = "", tooltip = "") {
+  const combined = `${rawName} ${href.replace(/[-_/.]/g, " ")}`;
+  if (EXCLUDED_NAME_PATTERNS.some((re) => re.test(combined))) {
+    return true;
+  }
+  if (tooltip && EXCLUDED_TOOLTIP_PATTERNS.some((re) => re.test(tooltip))) {
+    return true;
+  }
+  return false;
+}
+function detectDeviceType(rawName, tooltip = "") {
+  if (TABLET_PATTERNS.some((re) => re.test(rawName))) {
+    return "tablet";
+  }
+  if (tooltip && /\bandroid\s+tablet\b|\bipados\s+tablet\b|\btablet\b/i.test(tooltip)) {
+    return "tablet";
+  }
+  const sizeMatch = tooltip.match(/(\d+(?:\.\d+)?)[″"]\s*display/i);
+  if (sizeMatch && !/\b(fold|flip|razr|mate\s*x|magic\s*v|find\s*n|open|duo|tri)\b/i.test(rawName)) {
+    const inches = Number.parseFloat(sizeMatch[1]);
+    if (Number.isFinite(inches) && inches >= 8.2) {
+      return "tablet";
+    }
+  }
+  return "phone";
+}
 
 // src/config/countries.ts
 var COUNTRIES = {
@@ -875,27 +987,6 @@ async function fetchHtml(url, options = {}) {
   }
   throw lastError instanceof Error ? lastError : new UpstreamError("Failed to fetch upstream HTML", 502, false);
 }
-async function runWithConcurrency(items, concurrency, deadlineMs, worker) {
-  const results = new Array(items.length).fill(null);
-  const startedAt = Date.now();
-  let nextIndex = 0;
-  const runner = async () => {
-    while (true) {
-      const idx = nextIndex++;
-      if (idx >= items.length) return;
-      const remainingMs = deadlineMs - (Date.now() - startedAt);
-      if (remainingMs <= 350) return;
-      try {
-        results[idx] = await worker(items[idx], remainingMs);
-      } catch {
-        results[idx] = null;
-      }
-    }
-  };
-  const poolSize = Math.max(1, Math.min(concurrency, items.length));
-  await Promise.all(Array.from({ length: poolSize }, () => runner()));
-  return results;
-}
 
 // src/services/specParser.ts
 import { load as loadHtml } from "cheerio/slim";
@@ -908,16 +999,17 @@ function parseReleaseYear(yearText, statusText) {
   if (yearMatch) return Number(yearMatch[1]);
   return (/* @__PURE__ */ new Date()).getUTCFullYear();
 }
-function parseAnnouncedDate(yearText, statusText) {
+function parseAnnouncedDate(yearText) {
   const cleaned = cleanText(yearText);
-  if (cleaned) {
-    const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+\s*\d{0,2}|Q[1-4]))?/);
-    if (match) {
-      return match[2] ? `${match[2].trim()} ${match[1]}` : match[1];
-    }
-    return cleaned;
+  if (!cleaned) return "";
+  const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+\s*\d{0,2}|Q[1-4]))?/);
+  if (match) {
+    return match[2] ? `${match[2].trim()} ${match[1]}` : match[1];
   }
-  const relMatch = statusText.match(/released\s+(20\d{2}(?:,\s*[A-Za-z]+\s*\d{0,2})?)/i);
+  return cleaned;
+}
+function parseReleasedDate(statusText) {
+  const relMatch = statusText.match(/(?:released|exp\.\s*release)\s+(20\d{2}(?:,\s*[A-Za-z]+\s*\d{0,2})?)/i);
   if (relMatch) return cleanText(relMatch[1]);
   return "";
 }
@@ -941,6 +1033,17 @@ function parseFirstFloat(text, pattern) {
   const parsed = Number.parseFloat(match[1]);
   return Number.isFinite(parsed) ? Math.round(parsed * 100) / 100 : 0;
 }
+function parseDimensionsMm(dimensions) {
+  const match = dimensions.match(
+    /(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*mm/i
+  );
+  if (!match) return { lengthMm: 0, widthMm: 0, thicknessMm: 0 };
+  return {
+    lengthMm: Number.parseFloat(match[1]),
+    widthMm: Number.parseFloat(match[2]),
+    thicknessMm: Number.parseFloat(match[3])
+  };
+}
 function parseRefreshRate(displayType) {
   const matches = [...displayType.matchAll(/\b(60|90|120|144|165|185|240)\s*Hz\b/gi)];
   if (matches.length === 0) return 60;
@@ -953,25 +1056,164 @@ function parsePeakBrightness(displayType) {
   if (allMatches.length === 0) return 0;
   return Math.max(...allMatches.map((m) => Number.parseInt(m[1], 10)));
 }
+function parseDisplayFeatures(displayType) {
+  const parts = displayType.split(",").map((p) => p.trim()).filter(
+    (p) => /(Hz|HDR|Dolby|nits|PWM|LTPO|color|1B|68B|Always-on|Ultra HDR|True Tone|ProMotion|DC dimming)/i.test(
+      p
+    )
+  );
+  return [...new Set(parts)].join(", ");
+}
 function parseIpRating(bodyOther, build) {
   const combined = `${bodyOther} ${build}`;
-  const match = combined.match(/\b(IP\d{2}[A-Z]?)\b/i);
-  return match ? match[1].toUpperCase() : "";
+  const matches = [...combined.matchAll(/\b(IP\d{2}[A-Z]?|MIL-STD-810[A-Z]?)\b/gi)];
+  if (matches.length === 0) return "";
+  return [...new Set(matches.map((m) => m[1].toUpperCase()))].join(" / ");
 }
-function parseMaxRamGb(internalMemory) {
-  const matches = [...internalMemory.matchAll(/\b(\d{1,2})\s*GB\s*RAM\b/gi)];
-  if (matches.length === 0) return 0;
-  return Math.max(...matches.map((m) => Number.parseInt(m[1], 10)));
+function sanitizeOs(rawOs, brandSlug) {
+  const cleaned = cleanText(rawOs);
+  if (!cleaned) {
+    return brandSlug === "apple" ? "iOS" : "";
+  }
+  if (brandSlug === "apple") {
+    const appleMatch = cleaned.match(/\b(iPadOS|iOS)\s*[\d.]+(?:[^,;]*)?/i);
+    if (appleMatch) return cleanText(appleMatch[0]);
+    return cleaned.replace(/\bAndroid\b/gi, "").replace(/\s+/g, " ").trim();
+  }
+  if (/\bHarmonyOS\b/i.test(cleaned) && !/\bAndroid\b/i.test(cleaned)) {
+    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
+  }
+  if (/\bAndroid\b/i.test(cleaned)) {
+    return cleaned.replace(/\b(iPadOS|iOS)\b/gi, "").replace(/\s+/g, " ").trim();
+  }
+  return cleaned;
 }
-function parseStorageType(internalMemory, memoryOther) {
+function parseChipsetDetails(chipset) {
+  const codeMatch = chipset.match(
+    /\b(SM\d{4}[A-Z0-9-]*|MT\d{4}[A-Z0-9]*|S5E\d{4}|K\d{4}|T\d{3,4}|SC\d{4}[A-Z0-9]*|SDM\d{3}|QM\d{4})\b/i
+  );
+  const nmMatch = chipset.match(/\b(\d+(?:\.\d+)?\s*nm)\b/i);
+  return {
+    chipsetCode: codeMatch ? codeMatch[1].toUpperCase() : "",
+    processNm: nmMatch ? nmMatch[1].toLowerCase().replace(/\s+/, " ") : ""
+  };
+}
+function inferCpuIsa(chipset, cpu) {
+  const text = `${chipset} ${cpu}`.toLowerCase();
+  if (/(a17|a18|a19|a20|snapdragon 8 elite|snapdragon 8 gen [2345]|dimensity 9[2345]00|exynos 2[45]00|tensor g[45])/.test(text)) {
+    return "ARMv9.2-A (64-bit)";
+  }
+  if (/(snapdragon 8 gen 1|dimensity 9000|dimensity 8\d{3}|exynos 2200|tensor g[123]|cortex-x[1-4]|cortex-a71[05]|cortex-a72[05])/.test(text)) {
+    return "ARMv9-A (64-bit)";
+  }
+  if (/(octa-core|hexa-core|deca-core|cortex-a\d{2}|kryo|oryon|apple)/.test(text)) {
+    return "ARMv8-A (64-bit)";
+  }
+  return "";
+}
+function parseAntutuScore(fullPageText) {
+  const match = fullPageText.match(/AnTuTu:\s*([\d,]+)(?:\s*\(v\d+\))?/i);
+  if (!match) return 0;
+  const parsed = Number.parseInt(match[1].replace(/,/g, ""), 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function parseMemoryDetails(internalMemory, memoryOther) {
   const combined = `${internalMemory} ${memoryOther}`;
-  const match = combined.match(/\b(NVMe|UFS\s*\d(?:\.\d)?|eMMC\s*\d(?:\.\d)?)\b/i);
-  return match ? cleanText(match[1]) : "";
+  const variants = internalMemory.split(",").map((p) => cleanText(p)).filter((p) => /\d+\s*(GB|TB)/i.test(p) && !/^(UFS|NVMe|eMMC)/i.test(p));
+  const ramSet = /* @__PURE__ */ new Set();
+  for (const m of internalMemory.matchAll(/\b(\d{1,2})\s*GB\s*RAM\b/gi)) {
+    ramSet.add(Number.parseInt(m[1], 10));
+  }
+  const ramOptions = [...ramSet].sort((a, b) => a - b).map((n) => `${n}GB`);
+  const maxRamGb = ramSet.size > 0 ? Math.max(...ramSet) : 0;
+  const storageSet = /* @__PURE__ */ new Set();
+  for (const v of variants) {
+    const sm = v.match(/\b(\d{2,4}\s*GB|\d\s*TB)\b(?!\s*RAM)/i);
+    if (sm) storageSet.add(cleanText(sm[1]).replace(/\s+/g, ""));
+  }
+  const storageMatch = combined.match(/\b(NVMe|UFS\s*\d(?:\.\d)?|eMMC\s*\d(?:\.\d)?)\b/i);
+  const ramTypeMatch = combined.match(/\b(LPDDR\d+[A-Z]?)\b/i);
+  let inferredRamType = ramTypeMatch ? ramTypeMatch[1].toUpperCase() : "";
+  if (!inferredRamType && storageMatch) {
+    const st = storageMatch[1].toUpperCase();
+    if (st.includes("UFS 4")) inferredRamType = "LPDDR5X";
+    else if (st.includes("UFS 3.1")) inferredRamType = "LPDDR5";
+    else if (st.includes("UFS 2.2")) inferredRamType = "LPDDR4X";
+  }
+  return {
+    variants,
+    ramOptions,
+    storageOptions: [...storageSet],
+    maxRamGb,
+    storageType: storageMatch ? cleanText(storageMatch[1]) : "",
+    ramType: inferredRamType
+  };
+}
+function parseCameraLenses(rawCameraLines) {
+  const lenses = [];
+  for (const line of rawCameraLines) {
+    const cleaned = cleanText(line);
+    if (!cleaned || cleaned.toLowerCase() === "no") continue;
+    const mp = parseFirstInt(cleaned, /\b(\d{1,3})\s*MP\b/i);
+    const apertureMatch = cleaned.match(/\bf\/\d+(?:\.\d+)?\b/i);
+    const focalMatch = cleaned.match(/\b(\d{1,3}\s*mm)\b/i);
+    const sensorMatch = cleaned.match(/\b(1\/\d+(?:\.\d+)?"?)\b/);
+    const ois = /\bOIS\b/i.test(cleaned);
+    let lensType = "wide";
+    if (/periscope/i.test(cleaned)) lensType = "periscope telephoto";
+    else if (/telephoto/i.test(cleaned)) lensType = "telephoto";
+    else if (/ultrawide|ultra-wide/i.test(cleaned)) lensType = "ultrawide";
+    else if (/macro/i.test(cleaned)) lensType = "macro";
+    else if (/depth/i.test(cleaned)) lensType = "depth";
+    else if (/tof|sl\s*3d|lidar/i.test(cleaned)) lensType = "3d / depth";
+    lenses.push({
+      label: `C\xE1mara ${lenses.length + 1}`,
+      raw: cleaned,
+      megapixels: mp,
+      aperture: apertureMatch ? apertureMatch[0].toLowerCase() : "",
+      focal_length_mm: focalMatch ? focalMatch[1].replace(/\s+/g, "") : "",
+      sensor_size: sensorMatch ? sensorMatch[1] : "",
+      ois,
+      lens_type: lensType
+    });
+  }
+  return lenses;
 }
 function parsePrimaryMp(cameraText) {
   const matches = [...cameraText.matchAll(/\b(\d{1,3})\s*MP\b/gi)];
   if (matches.length === 0) return 0;
   return Number.parseInt(matches[0][1], 10);
+}
+function parseVideoFeatures(rearVideo, frontVideo) {
+  const combined = `${rearVideo}, ${frontVideo}`;
+  const tokens = [
+    /\bHDR10\+?\b/gi,
+    /\bDolby Vision(?:\s*HDR)?\b/gi,
+    /\bProRes\b/gi,
+    /\bSpatial Video\b/gi,
+    /\bgyro-EIS\b/gi,
+    /\bEIS\b/gi,
+    /\bOIS\b/gi,
+    /\b10-bit(?:\s*rec\.\s*2020)?\b/gi,
+    /\bLog\b/g,
+    /\bHLG\b/gi
+  ];
+  const found = /* @__PURE__ */ new Set();
+  for (const re of tokens) {
+    const matches = combined.match(re);
+    if (matches) {
+      for (const m of matches) found.add(cleanText(m));
+    }
+  }
+  return [...found].join(", ");
+}
+function parseAudioCodecs(loudspeaker, soundOther, bluetooth) {
+  const combined = `${loudspeaker} ${soundOther} ${bluetooth}`;
+  const hits = combined.match(
+    /\b(Dolby Atmos|Hi-Res(?:\s+wireless)?\s+audio|aptX(?:\s+(?:HD|Adaptive|Lossless))?|LDAC|LHDC|Snapdragon Sound|AKG|Harman Kardon|Spatial Audio|24-bit\/192kHz|32-bit\/384kHz)\b/gi
+  );
+  if (!hits) return "";
+  return [...new Set(hits.map((h) => cleanText(h)))].join(", ");
 }
 function parseFingerprint(sensors) {
   const match = sensors.match(/Fingerprint\s*\(([^)]+)\)/i);
@@ -983,6 +1225,14 @@ function parseFingerprint(sensors) {
 function parseBatteryType(batDesc) {
   const match = batDesc.match(/\b(Si\/C(?:\s*Li-Ion)?|Si-C(?:\s*Li-Ion)?|Li-Po|Li-Ion)\b/i);
   return match ? cleanText(match[1]) : "";
+}
+function parseWiredChargingText(chargingText) {
+  const parts = chargingText.split(",").map((p) => cleanText(p)).filter((p) => /\bwired\b|\bPD\d?\b|\bQC\d?\b|\bPPS\b/i.test(p) && !/reverse/i.test(p));
+  return parts.join(", ");
+}
+function parseWirelessChargingText(chargingText) {
+  const parts = chargingText.split(",").map((p) => cleanText(p)).filter((p) => /\b(wireless|MagSafe|Qi2?)\b/i.test(p) && !/reverse/i.test(p));
+  return parts.join(", ");
 }
 function parseWiredChargingW(chargingText) {
   const match = chargingText.match(/(\d{1,3}(?:\.\d+)?)\s*W\s*wired/i);
@@ -1003,6 +1253,22 @@ function parseReverseCharging(chargingText) {
   if (/reverse\s+wired/i.test(chargingText)) return "Reverse wired";
   return "No";
 }
+function parseSpecialFeatures(sensors, bodyOther, featuresOther) {
+  const combined = `${sensors} ${bodyOther} ${featuresOther}`;
+  const flags = [
+    [/\bUWB|Ultra\s*Wideband\b/i, "Ultra Wideband (UWB)"],
+    [/\bEmergency\s*SOS|satellite\b/i, "Satellite / Emergency SOS"],
+    [/\bSamsung\s*DeX|Wireless\s*DeX\b/i, "Samsung DeX"],
+    [/\bS\s*Pen|Stylus\b/i, "Stylus support"],
+    [/\bCircle to Search\b/i, "Circle to Search"],
+    [/\bAction\s*button\b/i, "Action Button"],
+    [/\bCamera\s*Control\b/i, "Camera Control"],
+    [/\bBarometer\b/i, "Barometer"],
+    [/\bThermometer|temperature\b/i, "Temperature sensor"],
+    [/\bIR\b|infrared/i, "Infrared blaster"]
+  ];
+  return flags.filter(([re]) => re.test(combined)).map(([, label]) => label);
+}
 function parseYesNo(text) {
   const lower = text.trim().toLowerCase();
   if (!lower || lower === "no" || lower.startsWith("no,")) return false;
@@ -1011,9 +1277,9 @@ function parseYesNo(text) {
 function computePerformanceScore(input) {
   const chip = input.chipset.toLowerCase();
   let score = 620;
-  if (/(snapdragon 8 elite|a19 pro|dimensity 9500|dimensity 9400|m4|m5)/.test(chip)) {
+  if (/(snapdragon 8 elite|a19 pro|a20 pro|dimensity 9500|dimensity 9400|m4|m5)/.test(chip)) {
     score = 945;
-  } else if (/(a18 pro|snapdragon 8 gen 3|dimensity 9300|exynos 2500|tensor g5)/.test(chip)) {
+  } else if (/(a18 pro|snapdragon 8 gen 3|snapdragon 8 gen 5|dimensity 9300|exynos 2500|tensor g5)/.test(chip)) {
     score = 900;
   } else if (/(a18|a17 pro|snapdragon 8 gen 2|snapdragon 8s gen|dimensity 9200|exynos 2400|tensor g4|kirin 9020|kirin 9010)/.test(chip)) {
     score = 845;
@@ -1049,18 +1315,22 @@ function parseDeviceDetailHtml(html, slug, options) {
   if (!brand) return null;
   const modelName = normalizeModelName(rawTitle, brand);
   const imageUrl = cleanText($(".specs-photo-main img").first().attr("src")) || null;
+  const pageText = cleanText($("#specs-list").text());
   const specByAttr = /* @__PURE__ */ new Map();
+  const specLinesByAttr = /* @__PURE__ */ new Map();
   const specByLabel = /* @__PURE__ */ new Map();
   $("#specs-list table tr").each((_, row) => {
     const $row = $(row);
     const label = cleanText($row.find("td.ttl").first().text()).toLowerCase();
     const $nfo = $row.find("td.nfo").first();
     if ($nfo.length === 0) return;
-    const valueHtml = ($nfo.html() ?? "").replace(/<br\s*\/?>/gi, ", ");
-    const valueText = cleanText(loadHtml(`<div>${valueHtml}</div>`)("div").text());
+    const rawHtml = $nfo.html() ?? "";
+    const lines = rawHtml.split(/<br\s*\/?>/gi).map((fragment) => cleanText(loadHtml(`<div>${fragment}</div>`)("div").text())).filter(Boolean);
+    const valueText = lines.join(", ");
     const dataSpec = cleanText($nfo.attr("data-spec")).toLowerCase();
     if (dataSpec && !specByAttr.has(dataSpec)) {
       specByAttr.set(dataSpec, valueText);
+      specLinesByAttr.set(dataSpec, lines);
     }
     if (label && !specByLabel.has(label)) {
       specByLabel.set(label, valueText);
@@ -1077,16 +1347,19 @@ function parseDeviceDetailHtml(html, slug, options) {
     }
     return "";
   };
+  const getLines = (attr) => specLinesByAttr.get(attr) ?? [];
   const yearText = getSpec(["year"], ["announced"]);
   const statusText = getSpec(["status"], ["status"]);
   const releaseYear = parseReleaseYear(yearText, statusText);
-  const announcedDate = parseAnnouncedDate(yearText, statusText);
+  const announcedDate = parseAnnouncedDate(yearText);
+  const releasedDate = parseReleasedDate(statusText);
   const status = parseDeviceStatus(statusText);
   const bands2G = getSpec(["net2g"], ["2g bands"]);
   const bands3G = getSpec(["net3g"], ["3g bands"]);
   const bands4G = getSpec(["net4g"], ["4g bands"]);
   const bands5G = getSpec(["net5g"], ["5g bands"]) || "No";
   const dimensions = getSpec(["dimensions"], ["dimensions"]);
+  const { lengthMm, widthMm, thicknessMm } = parseDimensionsMm(dimensions);
   const weightText = getSpec(["weight"], ["weight"]);
   const weightGrams = parseFirstInt(weightText, /(\d{2,4})\s*g\b/i);
   const buildMaterials = getSpec(["build"], ["build"]);
@@ -1103,21 +1376,32 @@ function parseDeviceDetailHtml(html, slug, options) {
   const refreshRateHz = parseRefreshRate(displayType);
   const peakBrightnessNits = parsePeakBrightness(displayType);
   const displayProtection = getSpec(["displayprotection"], ["protection"]);
-  const osAndUi = getSpec(["os"], ["os"]);
+  const displayFeatures = parseDisplayFeatures(displayType);
+  const rawOs = getSpec(["os"], ["os"]);
+  const osAndUi = sanitizeOs(rawOs, brand.slug);
   const chipset = getSpec(["chipset"], ["chipset"]);
+  const { chipsetCode, processNm } = parseChipsetDetails(chipset);
   const cpuArchitecture = getSpec(["cpu"], ["cpu"]);
+  const cpuIsa = inferCpuIsa(chipset, cpuArchitecture);
   const gpu = getSpec(["gpu"], ["gpu"]);
+  const antutuScore = parseAntutuScore(pageText);
   const cardSlot = getSpec(["memoryslot"], ["card slot"]) || "No";
   const memoryVariants = getSpec(["internalmemory"], ["internal"]);
   const memoryOther = getSpec(["memoryother"]);
-  const maxRamGb = parseMaxRamGb(memoryVariants);
-  const storageType = parseStorageType(memoryVariants, memoryOther);
+  const memDetails = parseMemoryDetails(memoryVariants, memoryOther);
+  const rearCameraLines = getLines("cam1modules");
   const mainCameras = getSpec(["cam1modules"], ["single", "dual", "triple", "quad", "penta"]);
+  const rearLenses = parseCameraLenses(rearCameraLines.length ? rearCameraLines : [mainCameras]);
+  const rearFeatures = getSpec(["cam1features"], ["features"]);
   const mainCameraMp = parsePrimaryMp(mainCameras);
   const mainVideo = getSpec(["cam1video"], ["video"]);
+  const frontCameraLines = getLines("cam2modules");
   const selfieCamera = getSpec(["cam2modules"]);
+  const frontLenses = parseCameraLenses(frontCameraLines.length ? frontCameraLines : [selfieCamera]);
+  const frontFeatures = getSpec(["cam2features"]);
   const selfieCameraMp = parsePrimaryMp(selfieCamera);
   const selfieVideo = getSpec(["cam2video"]);
+  const videoFeatures = parseVideoFeatures(mainVideo, selfieVideo);
   const loudspeaker = getSpec(["loudspeaker"], ["loudspeaker"]);
   const audioJack = getSpec(["audiojack"], ["3.5mm jack"]);
   const stereoSpeakers = /stereo/i.test(loudspeaker);
@@ -1130,8 +1414,11 @@ function parseDeviceDetailHtml(html, slug, options) {
   const irText = getSpec(["infrared"], ["infrared port"]);
   const infrared = irText ? parseYesNo(irText) : false;
   const usb = getSpec(["usb"], ["usb"]);
+  const audioCodecs = parseAudioCodecs(loudspeaker, bodyOther, bluetooth);
   const sensors = getSpec(["sensors"], ["sensors"]);
   const fingerprint = parseFingerprint(sensors);
+  const featuresOther = getSpec(["featuresother"]);
+  const specialFeatures = parseSpecialFeatures(sensors, bodyOther, featuresOther);
   const batteryDesc = getSpec(["batdescription1"], ["type"]);
   const batteryMah = parseFirstInt(batteryDesc, /(\d{3,5})\s*mAh/i);
   const batteryType = parseBatteryType(batteryDesc);
@@ -1139,19 +1426,118 @@ function parseDeviceDetailHtml(html, slug, options) {
   const wiredChargingW = parseWiredChargingW(chargingText);
   const wirelessChargingW = parseWirelessChargingW(chargingText);
   const reverseCharging = parseReverseCharging(chargingText);
+  const boxContents = getSpec(["boxcontents"], ["in the box"]) || "";
+  const deviceType = options?.deviceType ?? (displaySizeInches >= 8.2 && !/\b(fold|flip|razr|mate\s*x|magic\s*v|find\s*n|open)\b/i.test(rawTitle) ? "tablet" : detectDeviceType(rawTitle));
   const currentYear = (/* @__PURE__ */ new Date()).getUTCFullYear();
   const isLatest = options?.isLatest ?? releaseYear >= currentYear - 1;
   const performanceScore = computePerformanceScore({
     chipset,
-    maxRamGb,
+    maxRamGb: memDetails.maxRamGb,
     refreshRateHz,
     releaseYear
   });
+  const summaryOverview = [
+    `${brand.name} ${modelName}`,
+    deviceType === "tablet" ? "Tablet" : "Smartphone",
+    displaySizeInches > 0 ? `${displaySizeInches}"` : "",
+    chipset || "",
+    batteryMah > 0 ? `${batteryMah} mAh` : "",
+    osAndUi || ""
+  ].filter(Boolean).join(" \u2022 ");
+  const specs = {
+    summary: {
+      overview: summaryOverview,
+      announced_date: announcedDate,
+      released_date: releasedDate,
+      status,
+      status_raw: statusText
+    },
+    body: {
+      dimensions,
+      length_mm: lengthMm,
+      width_mm: widthMm,
+      thickness_mm: thicknessMm,
+      weight_grams: weightGrams,
+      build_materials: buildMaterials,
+      ip_rating: ipRating,
+      sim_type: simType
+    },
+    display: {
+      panel_type: displayType,
+      size_inches: displaySizeInches,
+      resolution: displayResolution,
+      ppi: displayPpi,
+      refresh_rate_hz: refreshRateHz,
+      peak_brightness_nits: peakBrightnessNits,
+      protection: displayProtection,
+      features: displayFeatures
+    },
+    system: {
+      model: `${brand.name} ${modelName}`,
+      chipset,
+      chipset_code: chipsetCode,
+      process_nm: processNm,
+      cpu_cores_and_clocks: cpuArchitecture,
+      cpu_isa: cpuIsa,
+      gpu,
+      os_clean: osAndUi,
+      antutu_score: antutuScore
+    },
+    memory: {
+      variants: memDetails.variants,
+      ram_options: memDetails.ramOptions,
+      storage_options: memDetails.storageOptions,
+      storage_type: memDetails.storageType,
+      ram_type: memDetails.ramType,
+      card_slot: cardSlot
+    },
+    cameras: {
+      rear: rearLenses,
+      rear_features: rearFeatures,
+      front: frontLenses,
+      front_features: frontFeatures
+    },
+    video: {
+      rear_resolutions: mainVideo,
+      front_resolutions: selfieVideo,
+      features: videoFeatures
+    },
+    audio_and_network: {
+      speakers: loudspeaker,
+      codecs: audioCodecs,
+      headphone_jack: headphoneJack,
+      bands_5g: bands5G,
+      bands_4g: bands4G,
+      bands_3g: bands3G,
+      bands_2g: bands2G,
+      wifi,
+      bluetooth,
+      gps,
+      nfc,
+      infrared
+    },
+    battery: {
+      capacity_mah: batteryMah,
+      battery_type: batteryType,
+      wired_charging: parseWiredChargingText(chargingText),
+      wireless_charging: parseWirelessChargingText(chargingText),
+      reverse_charging: reverseCharging,
+      usb_port: usb,
+      adapter_power_w: wiredChargingW
+    },
+    extras: {
+      sensors,
+      fingerprint,
+      special_features: specialFeatures,
+      box_contents: boxContents
+    }
+  };
   return {
     slug,
     brand_slug: brand.slug,
     brand_name: brand.name,
     model_name: modelName,
+    deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
     status,
@@ -1188,8 +1574,8 @@ function parseDeviceDetailHtml(html, slug, options) {
     gpu,
     card_slot: cardSlot,
     memory_variants: memoryVariants,
-    max_ram_gb: maxRamGb,
-    storage_type: storageType,
+    max_ram_gb: memDetails.maxRamGb,
+    storage_type: memDetails.storageType,
     main_cameras: mainCameras,
     main_camera_mp: mainCameraMp,
     main_video: mainVideo,
@@ -1205,7 +1591,8 @@ function parseDeviceDetailHtml(html, slug, options) {
     wired_charging_w: wiredChargingW,
     wireless_charging_w: wirelessChargingW,
     reverse_charging: reverseCharging,
-    regional_variant_note: options?.regionalVariantNote || "Global"
+    regional_variant_note: options?.regionalVariantNote || "Global",
+    specs
   };
 }
 function buildSummaryDeviceDto(summary, options) {
@@ -1226,6 +1613,7 @@ function buildSummaryDeviceDto(summary, options) {
     brand_slug: summary.brandSlug,
     brand_name: summary.brandName,
     model_name: summary.modelName,
+    deviceType: summary.deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
     status: isUpcoming ? "upcoming" : "available",
@@ -1319,6 +1707,9 @@ function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
     if (!rawName) return;
     const hintBrand = requiredBrand ?? (hintBrandSlug ? BRANDS.find((b) => b.slug === hintBrandSlug) : void 0);
     const effectiveRawName = hintBrand && !rawName.toLowerCase().startsWith(hintBrand.gsmarenaMakerName.toLowerCase()) ? `${hintBrand.parentBrandSlug ? hintBrand.gsmarenaMakerName : hintBrand.name} ${rawName}` : rawName;
+    if (isExcludedDevice(effectiveRawName, href, tooltip)) {
+      return;
+    }
     if (requiredBrand && !matchesBrandRule(requiredBrand, effectiveRawName)) {
       return;
     }
@@ -1337,6 +1728,7 @@ function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
       brandSlug: resolvedBrand.slug,
       brandName: resolvedBrand.name,
       modelName: normalizeModelName(rawName, resolvedBrand),
+      deviceType: detectDeviceType(effectiveRawName, tooltip),
       accentHex: resolvedBrand.accentHex,
       cameraStyle: resolvedBrand.cameraStyle
     });
@@ -1449,16 +1841,6 @@ async function fetchLatestListing() {
   const $home = loadHtml2(homeHtml);
   pushUnique(parseDeviceList($home, ".module-latest a.module-phones-link"));
   pushUnique(parseDeviceList($home, ".module-phones a.module-phones-link"));
-  if (combined.length < 15) {
-    try {
-      const resultsHtml = await fetchHtml(`${BASE_URL}/results.php3`, {
-        referer: `${BASE_URL}/`
-      });
-      const $results = loadHtml2(resultsHtml);
-      pushUnique(parseDeviceList($results, ".makers ul li a"));
-    } catch {
-    }
-  }
   return combined;
 }
 function inferBrandSlugsFromQuery(query) {
@@ -1471,7 +1853,7 @@ function inferBrandSlugsFromQuery(query) {
     }
   }
   const familyAliases = [
-    [/\b(iphone|airpods|ios)\b/i, "apple"],
+    [/\b(iphone|ipad|ios|ipados)\b/i, "apple"],
     [/\bgalaxy\b/i, "samsung"],
     [/\bpixel\b/i, "google"],
     [/\b(edge|razr|moto\s*[ge])\b/i, "motorola"],
@@ -1535,74 +1917,54 @@ async function fetchDeviceBySlug(slug, options) {
   if (!parsed) {
     throw new UpstreamError(`Could not parse device specifications for "${slug}"`, 502, false);
   }
+  if (isExcludedDevice(`${parsed.brand_name} ${parsed.model_name}`, normalizedSlug, parsed.os_and_ui) || /\b(watchos|wear\s*os)\b/i.test(parsed.os_and_ui)) {
+    throw new UpstreamError(
+      `Device "${slug}" is excluded (only phones and tablets are supported)`,
+      404,
+      false
+    );
+  }
   return parsed;
 }
 
 // src/services/deviceService.ts
-var ENRICH_BUDGET_MS = 9e3;
-var ENRICH_CONCURRENCY = 4;
-var LATEST_ENRICH_LIMIT = 12;
-var BRAND_ENRICH_LIMIT = 10;
 var PAGE_SIZE = 20;
 function applyRegionalNote(device, countryCode) {
   const note = resolveRegionalNote(countryCode);
   if (device.regional_variant_note === note) return device;
   return { ...device, regional_variant_note: note };
 }
-async function enrichSummaries(summaries, options) {
-  const budgetMs = options.budgetMs ?? ENRICH_BUDGET_MS;
-  const targets = summaries.slice(0, options.enrichLimit);
-  const rest = summaries.slice(options.enrichLimit);
-  const enrichedTargets = await runWithConcurrency(
-    targets,
-    ENRICH_CONCURRENCY,
-    budgetMs,
-    async (summary, remainingMs) => {
-      const result = await cacheService.getOrLoad(
-        `device:${summary.slug}`,
-        TTL_DEVICE_SECONDS,
-        () => fetchDeviceBySlug(summary.slug, {
-          hintBrandSlug: summary.brandSlug,
-          timeoutMs: Math.max(1500, Math.min(4500, remainingMs - 200))
-        })
-      );
-      return options.isLatest !== void 0 ? { ...result.value, is_latest: options.isLatest } : result.value;
-    }
-  );
-  const merged = targets.map((summary, idx) => {
-    const detailed = enrichedTargets[idx];
-    if (detailed) return detailed;
-    return buildSummaryDeviceDto(summary, { isLatest: options.isLatest });
-  });
-  for (const summary of rest) {
+function mapSummariesInstant(summaries, options) {
+  return summaries.map((summary) => {
     const cached = cacheService.get(`device:${summary.slug}`);
     if (cached) {
-      merged.push(
-        options.isLatest !== void 0 ? { ...cached.value, is_latest: options.isLatest } : cached.value
-      );
-    } else {
-      merged.push(buildSummaryDeviceDto(summary, { isLatest: options.isLatest }));
+      return options?.isLatest !== void 0 ? { ...cached.value, is_latest: options.isLatest } : cached.value;
     }
-  }
-  return merged;
+    return buildSummaryDeviceDto(summary, { isLatest: options?.isLatest });
+  });
 }
 async function getAllBrands() {
-  return cacheService.getOrLoad("brands:all", TTL_LIST_SECONDS, async () => {
-    let makers = {};
-    try {
-      makers = await fetchMakersDirectory();
-    } catch {
-    }
-    return BRANDS.map((brand) => {
-      if (brand.parentBrandSlug) {
-        const parentCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount ?? 0;
-        const estimated = parentCount > 0 ? Math.max(brand.defaultCount, Math.round(parentCount * 0.25)) : brand.defaultCount;
-        return toBrandDto(brand, estimated);
+  return cacheService.getOrLoad(
+    "brands:all",
+    TTL_LIST_SECONDS,
+    async () => {
+      let makers = {};
+      try {
+        makers = await fetchMakersDirectory();
+      } catch {
       }
-      const makerCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount;
-      return toBrandDto(brand, makerCount && makerCount > 0 ? makerCount : brand.defaultCount);
-    });
-  });
+      return BRANDS.map((brand) => {
+        if (brand.parentBrandSlug) {
+          const parentCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount ?? 0;
+          const estimated = parentCount > 0 ? Math.max(brand.defaultCount, Math.round(parentCount * 0.25)) : brand.defaultCount;
+          return toBrandDto(brand, estimated);
+        }
+        const makerCount = makers[brand.gsmarenaMakerName.toLowerCase()]?.deviceCount;
+        return toBrandDto(brand, makerCount && makerCount > 0 ? makerCount : brand.defaultCount);
+      });
+    },
+    { swr: true }
+  );
 }
 async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
   const brand = getBrandBySlug(brandSlug);
@@ -1615,12 +1977,9 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
-      return enrichSummaries(listing.items, {
-        enrichLimit: safePage === 1 ? BRAND_ENRICH_LIMIT : 4,
-        budgetMs: ENRICH_BUDGET_MS
-      });
+      return mapSummariesInstant(listing.items);
     },
-    { shouldCache: (items) => items.length > 0 }
+    { shouldCache: (items) => items.length > 0, swr: true }
   );
   return {
     ...result,
@@ -1633,13 +1992,9 @@ async function getLatestDevices(countryCode) {
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchLatestListing();
-      return enrichSummaries(listing.slice(0, 24), {
-        isLatest: true,
-        enrichLimit: LATEST_ENRICH_LIMIT,
-        budgetMs: ENRICH_BUDGET_MS
-      });
+      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true });
     },
-    { shouldCache: (items) => items.length > 0 }
+    { shouldCache: (items) => items.length > 0, swr: true }
   );
   return {
     ...result,
@@ -1653,12 +2008,15 @@ function matchAndRankDevices(devices, query) {
   if (tokens.length === 0) return [];
   const scored = [];
   for (const device of devices) {
+    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug)) {
+      continue;
+    }
     const model = device.model_name.toLowerCase();
     const brand = device.brand_name.toLowerCase();
     const chipset = device.chipset.toLowerCase();
     const cpu = device.cpu_architecture.toLowerCase();
     const gpu = device.gpu.toLowerCase();
-    const haystack = `${brand} ${model} ${chipset} ${cpu} ${gpu} ${device.slug}`;
+    const haystack = `${brand} ${model} ${chipset} ${cpu} ${gpu} ${device.slug} ${device.deviceType}`;
     if (!tokens.every((t) => haystack.includes(t))) continue;
     let score = 0;
     if (model === normalized) score += 100;
@@ -1703,9 +2061,7 @@ async function searchDevices(query, page = 1) {
     async () => {
       const inferredBrands = inferBrandSlugsFromQuery(trimmed).slice(0, 2);
       if (inferredBrands.length > 0) {
-        await Promise.allSettled(
-          inferredBrands.map((slug) => getDevicesByBrand(slug, 1))
-        );
+        await Promise.allSettled(inferredBrands.map((slug) => getDevicesByBrand(slug, 1)));
       }
       let ranked = matchAndRankDevices(collectCachedDevices(), trimmed);
       if (ranked.length < 3) {
@@ -1729,7 +2085,7 @@ async function searchDevices(query, page = 1) {
       const start = (safePage - 1) * PAGE_SIZE;
       return ranked.slice(start, start + PAGE_SIZE);
     },
-    { shouldCache: (items) => items.length > 0 }
+    { shouldCache: (items) => items.length > 0, swr: true }
   );
 }
 async function getDeviceDetail(slug, countryCode) {
@@ -1738,7 +2094,8 @@ async function getDeviceDetail(slug, countryCode) {
   const result = await cacheService.getOrLoad(
     key,
     TTL_DEVICE_SECONDS,
-    () => fetchDeviceBySlug(normalized)
+    () => fetchDeviceBySlug(normalized),
+    { swr: true }
   );
   return {
     ...result,
