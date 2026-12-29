@@ -1,7 +1,7 @@
 // src/vercel.ts
 import { handle } from "@hono/node-server/vercel";
 
-// src/app.ts
+// src/createApp.ts
 import { Hono as Hono2 } from "hono";
 import { cors } from "hono/cors";
 
@@ -1847,7 +1847,7 @@ apiRouter.get("/devices/:slug", async (c) => {
   return c.json(payload);
 });
 
-// src/app.ts
+// src/createApp.ts
 var app = new Hono2();
 app.use(
   "*",
