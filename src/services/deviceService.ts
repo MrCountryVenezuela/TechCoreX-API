@@ -77,30 +77,51 @@ export async function getAllBrands(): Promise<CacheResult<BrandDto[]>> {
   );
 }
 
+export interface BrandPagePayload {
+  items: DeviceDto[];
+  page: number;
+  hasNextPage: boolean;
+  totalPages: number;
+}
+
 export async function getDevicesByBrand(
   brandSlug: string,
   page = 1,
   countryCode?: string,
-): Promise<CacheResult<DeviceDto[]>> {
+): Promise<CacheResult<BrandPagePayload>> {
   const brand = getBrandBySlug(brandSlug);
   if (!brand) {
     throw new UpstreamError(`Brand "${brandSlug}" is not in the 40 supported brands`, 404, false);
   }
 
   const safePage = Math.max(1, Math.floor(page));
-  const result = await cacheService.getOrLoad<DeviceDto[]>(
+  const result = await cacheService.getOrLoad<BrandPagePayload>(
     `brand:${brand.slug}:p${safePage}`,
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
-      return mapSummariesInstant(listing.items);
+      const items = mapSummariesInstant(listing.items).filter(
+        (d) =>
+          (d.release_year === 0 || d.release_year >= 2000) &&
+          !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
+      );
+      items.sort((a, b) => b.release_year - a.release_year);
+      return {
+        items,
+        page: listing.page,
+        hasNextPage: listing.hasNextPage,
+        totalPages: listing.totalPages,
+      };
     },
-    { shouldCache: (items) => items.length > 0, swr: true },
+    { shouldCache: (payload) => payload.items.length > 0, swr: true },
   );
 
   return {
     ...result,
-    value: result.value.map((d) => applyRegionalNote(d, countryCode)),
+    value: {
+      ...result.value,
+      items: result.value.items.map((d) => applyRegionalNote(d, countryCode)),
+    },
   };
 }
 
@@ -175,7 +196,8 @@ function collectCachedDevices(): DeviceDto[] {
     }
   }
 
-  for (const list of cacheService.valuesWithPrefix<DeviceDto[]>('brand:')) {
+  for (const entry of cacheService.valuesWithPrefix<BrandPagePayload | DeviceDto[]>('brand:')) {
+    const list = Array.isArray(entry) ? entry : entry.items;
     for (const device of list) {
       if (!bySlug.has(device.slug)) bySlug.set(device.slug, device);
     }

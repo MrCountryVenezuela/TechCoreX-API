@@ -47,10 +47,12 @@ apiRouter.get('/brands/:slug', async (c) => {
 
   const payload: ApiEnvelope<DeviceDto[]> = {
     status: true,
-    data: result.value,
+    data: result.value.items,
     brand: slug.toLowerCase(),
-    page,
-    total: result.value.length,
+    page: result.value.page,
+    totalPages: result.value.totalPages,
+    hasNextPage: result.value.hasNextPage,
+    total: result.value.items.length,
     timestamp: new Date(result.storedAtMs).toISOString(),
     timestamp_ms: result.storedAtMs,
     cached: result.cacheStatus !== 'MISS',

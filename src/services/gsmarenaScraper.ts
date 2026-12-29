@@ -167,78 +167,234 @@ export async function resolveBrandPath(brand: BrandDefinition): Promise<string> 
   return brand.gsmarenaPath;
 }
 
+const MIN_RELEASE_YEAR = 2000;
+const TTL_RAW_PAGE_SECONDS = 6 * 60 * 60; // 6 hours for raw parent pages
+
+function extractYearFromTooltip(tooltip: string): number | null {
+  if (!tooltip) return null;
+  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
+  if (announcedMatch) return Number.parseInt(announcedMatch[1], 10);
+  const anyMatch = tooltip.match(/\b(199\d|20\d{2})\b/);
+  return anyMatch ? Number.parseInt(anyMatch[1], 10) : null;
+}
+
 function buildPageUrl(basePath: string, page: number): string {
   if (page <= 1) return `${BASE_URL}/${basePath}`;
   const match = basePath.match(/^([a-z0-9_-]+)-phones-(\d+)\.php$/i);
   if (match) {
     return `${BASE_URL}/${match[1]}-phones-f-${match[2]}-0-p${page}.php`;
   }
+  const pagedMatch = basePath.match(/^([a-z0-9_-]+)-phones-f-(\d+)-0-p\d+\.php$/i);
+  if (pagedMatch) {
+    return `${BASE_URL}/${pagedMatch[1]}-phones-f-${pagedMatch[2]}-0-p${page}.php`;
+  }
   return `${BASE_URL}/${basePath}`;
+}
+
+function parsePaginationMeta($: CheerioAPI, currentPage: number): {
+  totalPages: number;
+  hasNextPage: boolean;
+} {
+  let maxPage = currentPage;
+
+  $('.nav-pages a, .nav-pages strong').each((_, el) => {
+    const $el = $(el);
+    const text = $el.text().trim();
+    if (/^\d+$/.test(text)) {
+      const n = Number.parseInt(text, 10);
+      if (Number.isFinite(n) && n > maxPage) maxPage = n;
+    }
+    const href = ($el.attr('href') ?? '').trim();
+    const hrefMatch = href.match(/-p(\d+)\.php$/i);
+    if (hrefMatch) {
+      const n = Number.parseInt(hrefMatch[1], 10);
+      if (Number.isFinite(n) && n > maxPage) maxPage = n;
+    }
+  });
+
+  const nextBtn = $('.nav-pages a.prevnextbutton[title="Next page"], .nav-pages a.pages-next, .nav-pages a:contains("Next")');
+  const nextEnabled = nextBtn.length > 0 && !nextBtn.hasClass('disabled');
+  const hasNextPage = currentPage < maxPage || nextEnabled;
+
+  if (hasNextPage && maxPage <= currentPage) {
+    maxPage = currentPage + 1;
+  }
+
+  return { totalPages: Math.max(1, maxPage), hasNextPage };
+}
+
+interface RawUpstreamPage {
+  items: RawDeviceSummary[];
+  totalPages: number;
+  hasNextPage: boolean;
+  reachedPre2000: boolean;
+}
+
+/**
+ * Fetches and caches a single upstream maker listing page (6h SWR) so historical
+ * pagination and sub-brand scanning across parent pages stay fast.
+ */
+async function fetchRawMakerPage(
+  makerKey: string,
+  basePath: string,
+  upstreamPage: number,
+  hintBrandSlug: string,
+): Promise<RawUpstreamPage> {
+  const cacheKey = `raw-maker:${makerKey.toLowerCase()}:p${upstreamPage}`;
+  const cached = await cacheService.getOrLoad<RawUpstreamPage>(
+    cacheKey,
+    TTL_RAW_PAGE_SECONDS,
+    async () => {
+      const url = buildPageUrl(basePath, upstreamPage);
+      const html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
+      const $ = loadHtml(html);
+      const rawItems = parseDeviceList($, '.makers ul li a', hintBrandSlug);
+      const { totalPages, hasNextPage } = parsePaginationMeta($, upstreamPage);
+
+      let reachedPre2000 = false;
+      const filtered: RawDeviceSummary[] = [];
+      for (const item of rawItems) {
+        const year = extractYearFromTooltip(item.tooltip);
+        if (year !== null && year < MIN_RELEASE_YEAR) {
+          reachedPre2000 = true;
+          continue;
+        }
+        filtered.push(item);
+      }
+
+      return { items: filtered, totalPages, hasNextPage, reachedPre2000 };
+    },
+    { swr: true, shouldCache: (p) => p.items.length > 0 || p.reachedPre2000 },
+  );
+
+  return cached.value;
 }
 
 export interface BrandPageResult {
   items: RawDeviceSummary[];
+  page: number;
   hasNextPage: boolean;
+  totalPages: number;
 }
 
 /**
- * Fetches a single upstream page for a brand or its parent listing.
- * For sub-brands and parent brands with exclusions, scans up to 3 upstream pages
- * to assemble a full, deduplicated page of matching smartphones.
+ * Fetches full historical pagination (2000 -> present, newest first) for any brand.
+ * - Standalone brands map 1:1 to GSMArena's real paginated URLs (p1, p2, p3, ...).
+ * - Sub-brands & parent brands with exclusions scan across cached parent pages until
+ *   assembling a full batch of matching phones/tablets for the requested page.
  */
 export async function fetchBrandListing(
   brand: BrandDefinition,
   page: number,
   pageSize = 20,
 ): Promise<BrandPageResult> {
+  const safePage = Math.max(1, Math.floor(page));
   const basePath = await resolveBrandPath(brand);
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
 
   if (!needsFiltering) {
-    const url = buildPageUrl(basePath, page);
-    const html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
-    const $ = loadHtml(html);
-    const items = parseDeviceList($, '.makers ul li a', brand.slug, brand);
-    const hasNextPage = $('.nav-pages a.prevnextbutton[title="Next page"], .nav-pages a:contains("Next")').length > 0;
-    return { items, hasNextPage };
+    const rawPage = await fetchRawMakerPage(
+      brand.gsmarenaMakerName,
+      basePath,
+      safePage,
+      brand.slug,
+    );
+    const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
+    // Re-order newest -> oldest when tooltip carries an explicit release year.
+    const sorted = [...items].sort((a, b) => {
+      const ya = extractYearFromTooltip(a.tooltip) ?? 0;
+      const yb = extractYearFromTooltip(b.tooltip) ?? 0;
+      return yb - ya;
+    });
+    return {
+      items: sorted,
+      page: safePage,
+      hasNextPage: rawPage.hasNextPage && !rawPage.reachedPre2000,
+      totalPages: rawPage.totalPages,
+    };
   }
 
-  // Sub-brand or filtered parent: collect across upstream pages until page * pageSize items
+  // Sub-brand or parent brand with sub-brand exclusions:
+  // scan across parent pages (cached 6h SWR) until we gather enough items for `safePage`.
   const collected: RawDeviceSummary[] = [];
   const seen = new Set<string>();
-  const targetCount = page * pageSize;
-  const maxUpstreamPages = Math.min(page + 4, 8);
-  let hasNextPage = false;
+  const targetCount = safePage * pageSize;
+  const maxScanBudget = 25; // safety ceiling against extreme upstream sizes
 
-  for (let upstreamPage = 1; upstreamPage <= maxUpstreamPages; upstreamPage++) {
-    const url = buildPageUrl(basePath, upstreamPage);
-    let html: string;
+  let upstreamPage = 1;
+  let parentTotalPages = 1;
+  let parentHasNext = true;
+  let totalRawScanned = 0;
+
+  while (upstreamPage <= maxScanBudget) {
+    let rawPage: RawUpstreamPage;
     try {
-      html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
+      rawPage = await fetchRawMakerPage(
+        brand.gsmarenaMakerName,
+        basePath,
+        upstreamPage,
+        brand.parentBrandSlug ?? brand.slug,
+      );
     } catch (error) {
       if (upstreamPage === 1) throw error;
+      parentHasNext = false;
       break;
     }
 
-    const $ = loadHtml(html);
-    const pageItems = parseDeviceList($, '.makers ul li a', brand.parentBrandSlug ?? brand.slug, brand);
-    for (const item of pageItems) {
-      if (!seen.has(item.slug)) {
-        seen.add(item.slug);
-        collected.push(item);
-      }
+    parentTotalPages = Math.max(parentTotalPages, rawPage.totalPages);
+    totalRawScanned += rawPage.items.length;
+
+    for (const item of rawPage.items) {
+      if (!matchesBrandRule(brand, item.rawName)) continue;
+      if (seen.has(item.slug)) continue;
+      seen.add(item.slug);
+      collected.push({
+        ...item,
+        brandSlug: brand.slug,
+        brandName: brand.name,
+        modelName: normalizeModelName(item.rawName, brand),
+        accentHex: brand.accentHex,
+        cameraStyle: brand.cameraStyle,
+      });
     }
 
-    hasNextPage = $('.nav-pages a.prevnextbutton[title="Next page"], .nav-pages a:contains("Next")').length > 0;
-    if (collected.length >= targetCount || !hasNextPage) {
+    parentHasNext = rawPage.hasNextPage && !rawPage.reachedPre2000;
+    if (collected.length >= targetCount + 1 || !parentHasNext || upstreamPage >= parentTotalPages) {
       break;
     }
+    upstreamPage++;
   }
 
-  const start = (page - 1) * pageSize;
+  // Order newest -> oldest by year (keeping GSMArena's internal order within each year).
+  collected.sort((a, b) => {
+    const ya = extractYearFromTooltip(a.tooltip) ?? 0;
+    const yb = extractYearFromTooltip(b.tooltip) ?? 0;
+    return yb - ya;
+  });
+
+  const start = (safePage - 1) * pageSize;
+  const pageItems = collected.slice(start, start + pageSize);
+  const moreAlreadyCollected = collected.length > start + pageSize;
+  const hasNextPage = moreAlreadyCollected || parentHasNext;
+
+  let estimatedTotalPages: number;
+  if (!parentHasNext && upstreamPage >= parentTotalPages) {
+    estimatedTotalPages = Math.max(1, Math.ceil(collected.length / pageSize));
+  } else {
+    const density = totalRawScanned > 0 ? collected.length / totalRawScanned : 0.25;
+    const avgParentPerPage = upstreamPage > 0 ? totalRawScanned / upstreamPage : 40;
+    const estimatedTotalItems = Math.max(
+      collected.length,
+      Math.round(parentTotalPages * avgParentPerPage * Math.max(density, 0.08)),
+    );
+    estimatedTotalPages = Math.max(safePage + (hasNextPage ? 1 : 0), Math.ceil(estimatedTotalItems / pageSize));
+  }
+
   return {
-    items: collected.slice(start, start + pageSize),
-    hasNextPage: collected.length > start + pageSize || hasNextPage,
+    items: pageItems,
+    page: safePage,
+    hasNextPage,
+    totalPages: Math.max(1, estimatedTotalPages),
   };
 }
 
