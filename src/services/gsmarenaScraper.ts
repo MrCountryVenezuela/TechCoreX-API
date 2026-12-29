@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { load as loadHtml, type CheerioAPI } from 'cheerio/slim';
 import {
   BRANDS,
   matchesBrandRule,
@@ -48,7 +48,7 @@ export function getRememberedPath(slug: string): string | undefined {
  * keeping only devices belonging to the 40 supported brands.
  */
 function parseDeviceList(
-  $: cheerio.CheerioAPI,
+  $: CheerioAPI,
   selector: string,
   hintBrandSlug?: string,
   requiredBrand?: BrandDefinition,
@@ -67,8 +67,7 @@ function parseDeviceList(
 
     const $label = $a.find('strong span, span').first();
     const rawHtml = ($label.length ? $label.html() : $a.html()) ?? '';
-    const rawName = cheerio
-      .load(`<div>${rawHtml.replace(/<br\s*\/?>/gi, ' ')}</div>`)('div')
+    const rawName = loadHtml(`<div>${rawHtml.replace(/<br\s*\/?>/gi, ' ')}</div>`)('div')
       .text()
       .replace(/\s+/g, ' ')
       .trim();
@@ -123,7 +122,7 @@ export async function fetchMakersDirectory(): Promise<Record<string, MakerInfo>>
       const html = await fetchHtml(`${BASE_URL}/makers.php3`, {
         referer: `${BASE_URL}/`,
       });
-      const $ = cheerio.load(html);
+      const $ = loadHtml(html);
       const map: Record<string, MakerInfo> = {};
 
       $('.st-text a').each((_, el) => {
@@ -192,7 +191,7 @@ export async function fetchBrandListing(
   if (!needsFiltering) {
     const url = buildPageUrl(basePath, page);
     const html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
-    const $ = cheerio.load(html);
+    const $ = loadHtml(html);
     const items = parseDeviceList($, '.makers ul li a', brand.slug, brand);
     const hasNextPage = $('.nav-pages a.prevnextbutton[title="Next page"], .nav-pages a:contains("Next")').length > 0;
     return { items, hasNextPage };
@@ -215,7 +214,7 @@ export async function fetchBrandListing(
       break;
     }
 
-    const $ = cheerio.load(html);
+    const $ = loadHtml(html);
     const pageItems = parseDeviceList($, '.makers ul li a', brand.parentBrandSlug ?? brand.slug, brand);
     for (const item of pageItems) {
       if (!seen.has(item.slug)) {
@@ -255,7 +254,7 @@ export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
 
   // Primary source: GSMArena homepage "Latest devices" and "In stores now" modules.
   const homeHtml = await fetchHtml(`${BASE_URL}/`, { referer: `${BASE_URL}/` });
-  const $home = cheerio.load(homeHtml);
+  const $home = loadHtml(homeHtml);
 
   pushUnique(parseDeviceList($home, '.module-latest a.module-phones-link'));
   pushUnique(parseDeviceList($home, '.module-phones a.module-phones-link'));
@@ -266,7 +265,7 @@ export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
       const resultsHtml = await fetchHtml(`${BASE_URL}/results.php3`, {
         referer: `${BASE_URL}/`,
       });
-      const $results = cheerio.load(resultsHtml);
+      const $results = loadHtml(resultsHtml);
       pushUnique(parseDeviceList($results, '.makers ul li a'));
     } catch {
       // Keep homepage results if secondary request fails.

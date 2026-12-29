@@ -1,4 +1,4 @@
-import * as cheerio from 'cheerio';
+import { load as loadHtml } from 'cheerio/slim';
 import {
   normalizeModelName,
   resolveSupportedBrand,
@@ -196,7 +196,7 @@ export function parseDeviceDetailHtml(
     isLatest?: boolean;
   },
 ): DeviceDto | null {
-  const $ = cheerio.load(html);
+  const $ = loadHtml(html);
   const rawTitle = cleanText($('h1.specs-phone-name-title').first().text());
   if (!rawTitle) return null;
 
@@ -216,7 +216,7 @@ export function parseDeviceDetailHtml(
     if ($nfo.length === 0) return;
 
     const valueHtml = ($nfo.html() ?? '').replace(/<br\s*\/?>/gi, ', ');
-    const valueText = cleanText(cheerio.load(`<div>${valueHtml}</div>`)('div').text());
+    const valueText = cleanText(loadHtml(`<div>${valueHtml}</div>`)('div').text());
 
     const dataSpec = cleanText($nfo.attr('data-spec')).toLowerCase();
     if (dataSpec && !specByAttr.has(dataSpec)) {

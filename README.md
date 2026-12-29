@@ -72,7 +72,7 @@ http://10.0.2.2:3000/v1/
 
 1. Sube esta carpeta a un repositorio en GitHub.
 2. En [vercel.com](https://vercel.com), crea un nuevo proyecto importando ese repositorio.
-3. Vercel detectará `vercel.json` automáticamente y enrutará todo hacia `api/index.ts`.
+3. Vercel detectará `vercel.json` automáticamente y ejecutará `api/index.js` (bundle ESM autocontenido generado desde `src/vercel.ts` en `npm run build`).
 4. Copia la URL asignada (ej. `https://tu-proyecto.vercel.app/v1/` o `/api/v1/`) en TechCore X.
 
 O desde CLI:
