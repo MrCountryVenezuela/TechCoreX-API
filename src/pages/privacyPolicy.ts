@@ -179,7 +179,7 @@ export function renderPrivacyPolicyHtml(): string {
   <main class="container">
     <header>
       <div class="brand"><span class="dot" aria-hidden="true"></span>TechCore X</div>
-      <p class="subtitle">Política de Privacidad • Privacy Policy &nbsp;|&nbsp; Android (<code>com.techcorex.app</code>)</p>
+      <p class="subtitle">Política de Privacidad • Privacy Policy &nbsp;|&nbsp; DevCoreX / MrCountryVenezuela &nbsp;|&nbsp; Android (<code>com.techcorex.app</code>)</p>
       <nav class="lang-nav" aria-label="Idioma / Language">
         <a href="#es" class="active">Español</a>
         <a href="#en">English</a>
@@ -195,7 +195,7 @@ export function renderPrivacyPolicyHtml(): string {
       <p class="updated">Última actualización: ${LAST_UPDATED_ES}</p>
 
       <div class="highlight">
-        <strong>Resumen:</strong> <strong>TechCore X</strong> no recopila, almacena en servidores externos, vende ni comparte datos personales. No requiere registro ni inicio de sesión.
+        <strong>Resumen:</strong> <strong>TechCore X</strong>, desarrollada por <strong>DevCoreX / MrCountryVenezuela</strong>, no recopila, almacena en servidores externos, vende ni comparte datos personales con terceros. No requiere registro ni inicio de sesión.
       </div>
 
       <h3>1. Datos que NO recopilamos</h3>
@@ -207,8 +207,9 @@ export function renderPrivacyPolicyHtml(): string {
         <li>Identificadores publicitarios, historial de navegación ni telemetría de terceros.</li>
       </ul>
 
-      <h3>2. Consultas públicas mediante HTTPS</h3>
-      <p>La aplicación únicamente realiza solicitudes cifradas mediante <strong>HTTPS</strong> hacia nuestra API pública (<code>https://tech-core-x-api.vercel.app</code>) para obtener especificaciones técnicas públicas de smartphones y tablets de 38 marcas. Estas consultas no incluyen datos personales del usuario ni identificadores del dispositivo.</p>
+      <h3>2. Conexión de red y notificaciones locales</h3>
+      <p>La aplicación solo realiza consultas de <strong>solo lectura</strong> cifradas mediante <strong>HTTPS</strong> hacia su API pública (<code>https://tech-core-x-api.vercel.app</code>) para obtener especificaciones técnicas públicas de smartphones y tablets de 38 marcas. Estas consultas no incluyen datos personales ni identificadores del dispositivo.</p>
+      <p>Asimismo, TechCore X puede utilizar <strong>notificaciones locales opcionales</strong> para avisarte sobre nuevos lanzamientos de smartphones y tablets; puedes activarlas o desactivarlas en cualquier momento desde Ajustes.</p>
 
       <h3>3. Almacenamiento exclusivamente local</h3>
       <p>Toda la personalización y el catálogo guardado funcionan de forma local en tu dispositivo:</p>
@@ -233,7 +234,7 @@ export function renderPrivacyPolicyHtml(): string {
       <p>Si en el futuro se actualizan las funciones de la aplicación, esta página reflejará la fecha de la última revisión.</p>
 
       <h3>7. Contacto</h3>
-      <p>Si tienes preguntas sobre esta Política de Privacidad, puedes escribirnos a través de la sección de soporte del desarrollador publicada en la ficha oficial de <strong>TechCore X</strong> en Google Play Store.</p>
+      <p><strong>TechCore X</strong> es desarrollada por <strong>DevCoreX / MrCountryVenezuela</strong>. Si tienes preguntas, sugerencias o solicitudes relacionadas con esta Política de Privacidad, escríbenos a: <a href="mailto:devcorexofficial@gmail.com" style="color: var(--accent); font-weight: 600;">devcorexofficial@gmail.com</a>.</p>
     </section>
 
     <!-- ENGLISH -->
@@ -245,7 +246,7 @@ export function renderPrivacyPolicyHtml(): string {
       <p class="updated">Last updated: ${LAST_UPDATED_EN}</p>
 
       <div class="highlight">
-        <strong>Summary:</strong> <strong>TechCore X</strong> does not collect, store on external servers, sell, or share any personal data. No account registration or sign-in is required.
+        <strong>Summary:</strong> <strong>TechCore X</strong>, developed by <strong>DevCoreX / MrCountryVenezuela</strong>, does not collect, store on external servers, sell, or share any personal data with third parties. No account registration or sign-in is required.
       </div>
 
       <h3>1. Data We Do NOT Collect</h3>
@@ -257,8 +258,9 @@ export function renderPrivacyPolicyHtml(): string {
         <li>Advertising identifiers, browsing history, or third-party analytics telemetry.</li>
       </ul>
 
-      <h3>2. Public Lookups Over HTTPS</h3>
-      <p>The app only sends encrypted <strong>HTTPS</strong> requests to our public API (<code>https://tech-core-x-api.vercel.app</code>) to retrieve publicly available technical specifications for smartphones and tablets across 38 brands. Requests do not contain personal user data or device identifiers.</p>
+      <h3>2. Network Connection &amp; Local Notifications</h3>
+      <p>The app only performs <strong>read-only</strong> encrypted <strong>HTTPS</strong> requests to its public API (<code>https://tech-core-x-api.vercel.app</code>) to retrieve publicly available technical specifications for smartphones and tablets across 38 brands. Requests do not contain personal user data or device identifiers.</p>
+      <p>TechCore X may also send <strong>optional local notifications</strong> to alert you about newly announced smartphones and tablets; you can enable or disable them at any time in Settings.</p>
 
       <h3>3. Strictly Local On-Device Storage</h3>
       <p>All saved content and user preferences stay exclusively on your device:</p>
@@ -283,11 +285,11 @@ export function renderPrivacyPolicyHtml(): string {
       <p>If app features change in the future, this page will be updated with a revised effective date.</p>
 
       <h3>7. Contact</h3>
-      <p>If you have any questions about this Privacy Policy, please reach out through the developer support contact listed on the official <strong>TechCore X</strong> Google Play Store listing.</p>
+      <p><strong>TechCore X</strong> is developed by <strong>DevCoreX / MrCountryVenezuela</strong>. If you have any questions, feedback, or inquiries regarding this Privacy Policy, please contact us at: <a href="mailto:devcorexofficial@gmail.com" style="color: var(--accent); font-weight: 600;">devcorexofficial@gmail.com</a>.</p>
     </section>
 
     <footer>
-      TechCore X • v1.0.0 &nbsp;|&nbsp; Privacy-first smartphone specification reference
+      TechCore X • v1.0.0 &nbsp;|&nbsp; DevCoreX / MrCountryVenezuela &nbsp;|&nbsp; <a href="mailto:devcorexofficial@gmail.com" style="color: var(--muted);">devcorexofficial@gmail.com</a>
     </footer>
   </main>
 </body>
