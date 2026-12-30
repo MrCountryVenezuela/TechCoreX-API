@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { renderPrivacyPolicyHtml } from '../pages/privacyPolicy.js';
 import {
   TTL_DEVICE_SECONDS,
   TTL_LIST_SECONDS,
@@ -18,6 +19,11 @@ export const apiRouter = new Hono();
 function cdnCacheHeader(maxAgeSec: number, swrSec: number): string {
   return `public, max-age=60, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}`;
 }
+
+apiRouter.get('/privacy', (c) => {
+  c.header('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+  return c.html(renderPrivacyPolicyHtml());
+});
 
 apiRouter.get('/brands', async (c) => {
   const result = await getAllBrands();

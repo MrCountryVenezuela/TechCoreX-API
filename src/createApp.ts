@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { BRANDS } from './config/brands.js';
+import { renderPrivacyPolicyHtml } from './pages/privacyPolicy.js';
 import { apiRouter } from './routes/api.js';
 import { cacheService } from './services/cache.js';
 import { UpstreamError } from './services/httpClient.js';
@@ -30,6 +31,7 @@ app.get('/', (c) => {
       'GET /api/v1/latest?country=US',
       'GET /api/v1/search?q={query} (alias: ?query={query})',
       'GET /api/v1/devices/:slug?country=US',
+      'GET /privacy (alias: GET /api/v1/privacy)',
       'GET /health',
     ],
   });
@@ -44,6 +46,11 @@ app.get('/health', (c) => {
     cache: cacheService.stats(),
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get('/privacy', (c) => {
+  c.header('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+  return c.html(renderPrivacyPolicyHtml());
 });
 
 // Mount identically at both /api/v1 (spec) and /v1 (Retrofit API_BASE_URL in build.gradle.kts).
