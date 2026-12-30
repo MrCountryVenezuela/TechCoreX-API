@@ -57,7 +57,7 @@ export async function getAllBrands(): Promise<CacheResult<BrandDto[]>> {
       try {
         makers = await fetchMakersDirectory();
       } catch {
-        // Serve canonical 40-brand list with fallback counts if makers.php3 is temporarily unreachable.
+        // Serve canonical 38-brand list with fallback counts if makers.php3 is temporarily unreachable.
       }
 
       return BRANDS.map((brand) => {
@@ -91,7 +91,7 @@ export async function getDevicesByBrand(
 ): Promise<CacheResult<BrandPagePayload>> {
   const brand = getBrandBySlug(brandSlug);
   if (!brand) {
-    throw new UpstreamError(`Brand "${brandSlug}" is not in the 40 supported brands`, 404, false);
+    throw new UpstreamError(`Brand "${brandSlug}" is not in the 38 supported brands`, 404, false);
   }
 
   const safePage = Math.max(1, Math.floor(page));
@@ -131,7 +131,9 @@ export async function getLatestDevices(countryCode?: string): Promise<CacheResul
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchLatestListing();
-      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true });
+      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true }).filter(
+        (d) => !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
+      );
     },
     { shouldCache: (items) => items.length > 0, swr: true },
   );
@@ -153,7 +155,7 @@ function matchAndRankDevices(devices: DeviceDto[], query: string): DeviceDto[] {
   const scored: Array<{ device: DeviceDto; score: number }> = [];
 
   for (const device of devices) {
-    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug)) {
+    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug, device.os_and_ui)) {
       continue;
     }
 

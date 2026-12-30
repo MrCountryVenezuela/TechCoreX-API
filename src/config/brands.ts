@@ -57,19 +57,6 @@ const RAW_BRANDS: BrandDefinition[] = [
     stripPrefixPattern: /^asus\s+/i,
   },
   {
-    slug: 'black-shark',
-    name: 'Black Shark',
-    accentHex: '#10B981',
-    cameraStyle: 0,
-    countryOrigin: 'CN',
-    defaultCount: 1,
-    parentBrandSlug: 'xiaomi',
-    gsmarenaPath: 'xiaomi-phones-80.php',
-    gsmarenaMakerName: 'xiaomi',
-    includePattern: /\bblack\s*shark\b/i,
-    stripPrefixPattern: /^xiaomi\s+/i,
-  },
-  {
     slug: 'blackview',
     name: 'Blackview',
     accentHex: '#64748B',
@@ -123,17 +110,6 @@ const RAW_BRANDS: BrandDefinition[] = [
     gsmarenaPath: 'google-phones-107.php',
     gsmarenaMakerName: 'google',
     stripPrefixPattern: /^google\s+/i,
-  },
-  {
-    slug: 'hmd',
-    name: 'HMD',
-    accentHex: '#EC4899',
-    cameraStyle: 0,
-    countryOrigin: 'FI',
-    defaultCount: 1,
-    gsmarenaPath: 'hmd-phones-133.php',
-    gsmarenaMakerName: 'hmd',
-    stripPrefixPattern: /^hmd\s+/i,
   },
   {
     slug: 'honor',
@@ -481,7 +457,7 @@ const RAW_BRANDS: BrandDefinition[] = [
   },
 ];
 
-/** All 40 mandatory brands sorted alphabetically (case-insensitive). */
+/** All 38 mandatory brands sorted alphabetically (case-insensitive). */
 export const BRANDS: BrandDefinition[] = [...RAW_BRANDS].sort((a, b) =>
   a.name.toLowerCase().localeCompare(b.name.toLowerCase(), 'en'),
 );
@@ -513,7 +489,7 @@ export function matchesBrandRule(brand: BrandDefinition, rawName: string): boole
 }
 
 /**
- * Resolves a device's normalized brand among the 40 mandatory brands.
+ * Resolves a device's normalized brand among the 38 mandatory brands.
  * Returns null if the device does not belong to any supported brand.
  */
 export function resolveSupportedBrand(
@@ -522,6 +498,7 @@ export function resolveSupportedBrand(
 ): BrandDefinition | null {
   const cleaned = rawName.trim();
   if (!cleaned) return null;
+  if (/\b(black\s*shark|hmd)\b/i.test(cleaned)) return null;
 
   // 1. Check sub-brands first (e.g., "Xiaomi Redmi Note 14" -> Redmi, "ZTE nubia RedMagic 10" -> RedMagic)
   // Order RedMagic before nubia because RedMagic titles often contain "nubia RedMagic".
@@ -542,9 +519,7 @@ export function resolveSupportedBrand(
     if (hinted && matchesBrandRule(hinted, cleaned)) {
       return hinted;
     }
-    if (hinted && !hinted.parentBrandSlug) {
-      return hinted;
-    }
+    return null;
   }
 
   // 3. Match standalone/parent brand prefix against the device name

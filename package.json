@@ -1,7 +1,7 @@
 {
   "name": "techcorex-api",
   "version": "1.0.0",
-  "description": "REST API gratuita para TechCore X (Android) con lanzamientos y fichas técnicas de 40 marcas de smartphones.",
+  "description": "REST API gratuita para TechCore X (Android) con lanzamientos y fichas técnicas de 38 marcas de smartphones.",
   "type": "module",
   "private": true,
   "engines": {

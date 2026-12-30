@@ -41,19 +41,6 @@ var RAW_BRANDS = [
     stripPrefixPattern: /^asus\s+/i
   },
   {
-    slug: "black-shark",
-    name: "Black Shark",
-    accentHex: "#10B981",
-    cameraStyle: 0,
-    countryOrigin: "CN",
-    defaultCount: 1,
-    parentBrandSlug: "xiaomi",
-    gsmarenaPath: "xiaomi-phones-80.php",
-    gsmarenaMakerName: "xiaomi",
-    includePattern: /\bblack\s*shark\b/i,
-    stripPrefixPattern: /^xiaomi\s+/i
-  },
-  {
     slug: "blackview",
     name: "Blackview",
     accentHex: "#64748B",
@@ -107,17 +94,6 @@ var RAW_BRANDS = [
     gsmarenaPath: "google-phones-107.php",
     gsmarenaMakerName: "google",
     stripPrefixPattern: /^google\s+/i
-  },
-  {
-    slug: "hmd",
-    name: "HMD",
-    accentHex: "#EC4899",
-    cameraStyle: 0,
-    countryOrigin: "FI",
-    defaultCount: 1,
-    gsmarenaPath: "hmd-phones-133.php",
-    gsmarenaMakerName: "hmd",
-    stripPrefixPattern: /^hmd\s+/i
   },
   {
     slug: "honor",
@@ -487,6 +463,7 @@ function matchesBrandRule(brand, rawName) {
 function resolveSupportedBrand(rawName, hintBrandSlug) {
   const cleaned = rawName.trim();
   if (!cleaned) return null;
+  if (/\b(black\s*shark|hmd)\b/i.test(cleaned)) return null;
   const orderedSubBrands = [...SUB_BRANDS].sort((a, b) => {
     if (a.slug === "redmagic") return -1;
     if (b.slug === "redmagic") return 1;
@@ -502,9 +479,7 @@ function resolveSupportedBrand(rawName, hintBrandSlug) {
     if (hinted && matchesBrandRule(hinted, cleaned)) {
       return hinted;
     }
-    if (hinted && !hinted.parentBrandSlug) {
-      return hinted;
-    }
+    return null;
   }
   const lower = cleaned.toLowerCase();
   for (const brand of PARENT_AND_STANDALONE_BRANDS) {
@@ -748,8 +723,15 @@ var TABLET_PATTERNS = [
   /\bideatab\b/i,
   /\byoga\s*tab\b/i
 ];
+var EXCLUDED_BRAND_PATTERNS = [
+  /\bblack\s*shark\b/i,
+  /\bhmd\b/i
+];
 function isExcludedDevice(rawName, href = "", tooltip = "") {
   const combined = `${rawName} ${href.replace(/[-_/.]/g, " ")}`;
+  if (EXCLUDED_BRAND_PATTERNS.some((re) => re.test(combined))) {
+    return true;
+  }
   if (EXCLUDED_NAME_PATTERNS.some((re) => re.test(combined))) {
     return true;
   }
@@ -2108,7 +2090,7 @@ async function getAllBrands() {
 async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
   const brand = getBrandBySlug(brandSlug);
   if (!brand) {
-    throw new UpstreamError(`Brand "${brandSlug}" is not in the 40 supported brands`, 404, false);
+    throw new UpstreamError(`Brand "${brandSlug}" is not in the 38 supported brands`, 404, false);
   }
   const safePage = Math.max(1, Math.floor(page));
   const result = await cacheService.getOrLoad(
@@ -2143,7 +2125,9 @@ async function getLatestDevices(countryCode) {
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchLatestListing();
-      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true });
+      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true }).filter(
+        (d) => !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui)
+      );
     },
     { shouldCache: (items) => items.length > 0, swr: true }
   );
@@ -2159,7 +2143,7 @@ function matchAndRankDevices(devices, query) {
   if (tokens.length === 0) return [];
   const scored = [];
   for (const device of devices) {
-    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug)) {
+    if (isExcludedDevice(`${device.brand_name} ${device.model_name}`, device.slug, device.os_and_ui)) {
       continue;
     }
     const model = device.model_name.toLowerCase();

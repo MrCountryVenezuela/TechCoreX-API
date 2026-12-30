@@ -1,6 +1,6 @@
 # TechCoreX-API
 
-API REST gratuita, rápida y sin base de datos externa para alimentar la app Android **TechCore X** con lanzamientos reales y fichas técnicas completas de las **40 marcas obligatorias** de smartphones.
+API REST gratuita, rápida y sin base de datos externa para alimentar la app Android **TechCore X** con lanzamientos reales y fichas técnicas completas de las **38 marcas obligatorias** de smartphones.
 
 Construida con **Node.js + TypeScript + Hono + Axios + Cheerio + node-cache**, alineada 100% con los DTOs de Retrofit de TechCore X (`ApiEnvelope<T>`, `BrandDto` y los 56 campos de `DeviceDto`).
 
@@ -10,9 +10,9 @@ La API monta exactamente el mismo router en **`/api/v1`** y **`/v1`** para coinc
 
 | Endpoint | Descripción | Parámetros | Caché (Memoria + CDN) |
 | --- | --- | --- | --- |
-| `GET /api/v1/brands` | 40 marcas ordenadas alfabéticamente (`BrandDto[]`) | — | 6 h (`s-maxage=21600`) |
+| `GET /api/v1/brands` | 38 marcas ordenadas alfabéticamente (`BrandDto[]`) | — | 6 h (`s-maxage=21600`) |
 | `GET /api/v1/brands/:slug` | Teléfonos paginados del más reciente al más antiguo | `page=1`, `country=US` | 6 h (`s-maxage=21600`) |
-| `GET /api/v1/latest` | Últimos lanzamientos filtrados a las 40 marcas (incluye `timestamp` y `timestamp_ms`) | `country=US` | 6 h (`s-maxage=21600`) |
+| `GET /api/v1/latest` | Últimos lanzamientos filtrados a las 38 marcas (incluye `timestamp` y `timestamp_ms`) | `country=US` | 6 h (`s-maxage=21600`) |
 | `GET /api/v1/search` | Búsqueda por modelo o procesador | `query=...` o `q=...`, `page=1` | 1 h (`s-maxage=3600`) |
 | `GET /api/v1/devices/:slug` | Ficha técnica completa normalizada (56 campos) | `country=US` | 24 h (`s-maxage=86400`) |
 | `GET /health` | Estado del servicio y estadísticas de caché | — | Sin caché |
@@ -21,9 +21,9 @@ La API monta exactamente el mismo router en **`/api/v1`** y **`/v1`** para coinc
 
 ## Normalización de submarcas
 
-Al consultar una submarca, la API consulta su marca matriz y filtra automáticamente los modelos correspondientes. Al consultar la marca matriz, se excluyen sus submarcas para evitar duplicados dentro del catálogo de 40 marcas:
+Al consultar una submarca, la API consulta su marca matriz y filtra automáticamente los modelos correspondientes. Al consultar la marca matriz, se excluyen sus submarcas para evitar duplicados dentro del catálogo de 38 marcas:
 
-- **Redmi**, **POCO** y **Black Shark** → matriz **Xiaomi**
+- **Redmi** y **POCO** → matriz **Xiaomi** (Black Shark y HMD están excluidas del catálogo)
 - **iQOO** → matriz **vivo**
 - **nubia** y **RedMagic** → matriz **ZTE**
 

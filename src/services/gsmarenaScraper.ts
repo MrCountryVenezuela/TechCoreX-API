@@ -46,7 +46,7 @@ export function getRememberedPath(slug: string): string | undefined {
 
 /**
  * Parses GSMArena maker listing links into normalized RawDeviceSummary objects,
- * keeping only devices belonging to the 40 supported brands.
+ * keeping only devices belonging to the 38 supported brands.
  */
 function parseDeviceList(
   $: CheerioAPI,
@@ -399,7 +399,7 @@ export async function fetchBrandListing(
 }
 
 /**
- * Fetches latest announced / released devices filtered strictly to the 40 supported brands.
+ * Fetches latest announced / released devices filtered strictly to the 38 supported brands.
  */
 export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
   const seen = new Set<string>();

@@ -79,12 +79,21 @@ const TABLET_PATTERNS: RegExp[] = [
   /\byoga\s*tab\b/i,
 ];
 
+const EXCLUDED_BRAND_PATTERNS: RegExp[] = [
+  /\bblack\s*shark\b/i,
+  /\bhmd\b/i,
+];
+
 /**
- * Returns true if the listing entry is a wearable, audio device, laptop, TV, router, or accessory
- * that must be strictly excluded from TechCore X endpoints.
+ * Returns true if the listing entry belongs to a removed brand (Black Shark, HMD),
+ * or is a wearable, audio device, laptop, TV, router, or accessory that must be
+ * strictly excluded from TechCore X endpoints.
  */
 export function isExcludedDevice(rawName: string, href = '', tooltip = ''): boolean {
   const combined = `${rawName} ${href.replace(/[-_/.]/g, ' ')}`;
+  if (EXCLUDED_BRAND_PATTERNS.some((re) => re.test(combined))) {
+    return true;
+  }
   if (EXCLUDED_NAME_PATTERNS.some((re) => re.test(combined))) {
     return true;
   }
