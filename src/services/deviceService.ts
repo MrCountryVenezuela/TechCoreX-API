@@ -21,7 +21,9 @@ import {
 import { UpstreamError } from './httpClient.js';
 import {
   buildSummaryDeviceDto,
+  isCancelledUnannouncedPrototype,
   isValidLatestDevice,
+  isValidReleaseYear,
   parseExactReleaseTimestamp,
   releaseDateToSortableInt,
   withFormattedListingFields,
@@ -146,17 +148,21 @@ export async function getDevicesByBrand(
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
       const filtered = mapSummariesInstant(listing.items).filter(
         (d) =>
-          (d.release_year === 0 || d.release_year >= 2000) &&
-          !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
+          (d.release_year === 0 || isValidReleaseYear(d.release_year)) &&
+          !isCancelledUnannouncedPrototype(d) &&
+          !isExcludedDevice(
+            `${d.brand_name} ${d.model_name}`,
+            d.slug,
+            d.os_and_ui,
+            d.display_size_inches,
+          ),
       );
-      // Stable sort: prefer real release_timestamp_ms descending when present, preserving listing order on ties.
+      // Sort dated devices newest -> oldest (YYYYMMDD); push undated devices strictly to the bottom.
       const sorted = filtered
-        .map((d, idx) => ({ d, idx }))
+        .map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) }))
         .sort((a, b) => {
-          const ta = a.d.release_timestamp_ms ?? 0;
-          const tb = b.d.release_timestamp_ms ?? 0;
-          if (ta > 0 && tb > 0 && ta !== tb) {
-            return tb - ta;
+          if (a.sortDate !== b.sortDate) {
+            return b.sortDate - a.sortDate;
           }
           return a.idx - b.idx;
         })
@@ -316,7 +322,14 @@ function sortAndFilterLatest(
   for (const raw of devices) {
     const formatted = withFormattedListingFields(raw);
     if (type !== 'all' && formatted.deviceType !== type) continue;
-    if (isExcludedDevice(`${formatted.brand_name} ${formatted.model_name}`, formatted.slug, formatted.os_and_ui)) {
+    if (
+      isExcludedDevice(
+        `${formatted.brand_name} ${formatted.model_name}`,
+        formatted.slug,
+        formatted.os_and_ui,
+        formatted.display_size_inches,
+      )
+    ) {
       continue;
     }
     if (!isValidLatestDevice(formatted)) continue;

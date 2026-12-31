@@ -95,16 +95,27 @@ const MONTH_MAP: Record<string, number> = {
   dec: 11, december: 11,
 };
 
+export const MIN_VALID_RELEASE_YEAR = 2000;
+
+export function getMaxValidReleaseYear(): number {
+  return new Date().getUTCFullYear();
+}
+
+export function isValidReleaseYear(year: number): boolean {
+  return Number.isInteger(year) && year >= MIN_VALID_RELEASE_YEAR && year <= getMaxValidReleaseYear();
+}
+
 function parseDateComponents(raw: string): { year: number; month: number; day: number; hasMonth: boolean } | null {
   const s = cleanText(raw);
   if (!s) return null;
+  const maxYear = getMaxValidReleaseYear();
 
   // Pattern 1: "2025, February 03" or "2025, February"
   const ymd = s.match(/\b(20\d{2}|199\d),?\s+([A-Za-z]+)(?:\s+(\d{1,2}))?\b/);
   if (ymd) {
     const monthIdx = MONTH_MAP[ymd[2].toLowerCase()];
-    if (monthIdx !== undefined) {
-      const year = Number.parseInt(ymd[1], 10);
+    const year = Number.parseInt(ymd[1], 10);
+    if (monthIdx !== undefined && year >= 1990 && year <= maxYear) {
       const day = ymd[3] ? Math.min(31, Math.max(1, Number.parseInt(ymd[3], 10))) : 1;
       return { year, month: monthIdx, day, hasMonth: true };
     }
@@ -114,17 +125,20 @@ function parseDateComponents(raw: string): { year: number; month: number; day: n
   const mdy = s.match(/\b([A-Za-z]+)(?:\s+(\d{1,2}))?,?\s+(20\d{2}|199\d)\b/);
   if (mdy) {
     const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
-    if (monthIdx !== undefined) {
-      const year = Number.parseInt(mdy[3], 10);
+    const year = Number.parseInt(mdy[3], 10);
+    if (monthIdx !== undefined && year >= 1990 && year <= maxYear) {
       const day = mdy[2] ? Math.min(31, Math.max(1, Number.parseInt(mdy[2], 10))) : 1;
       return { year, month: monthIdx, day, hasMonth: true };
     }
   }
 
-  // Pattern 3: generic year only (no month)
+  // Pattern 3: generic year only (no month) strictly within [1990, currentYear]
   const yrOnly = s.match(/\b(20\d{2}|199\d)\b/);
   if (yrOnly) {
-    return { year: Number.parseInt(yrOnly[1], 10), month: 0, day: 1, hasMonth: false };
+    const year = Number.parseInt(yrOnly[1], 10);
+    if (year >= 1990 && year <= maxYear) {
+      return { year, month: 0, day: 1, hasMonth: false };
+    }
   }
 
   return null;
@@ -193,10 +207,21 @@ export function isValidLatestDevice(device: DeviceDto): boolean {
 }
 
 function parseReleaseYear(yearText: string, statusText: string): number {
-  const yearMatch =
-    yearText.match(/\b(20\d{2}|199\d)\b/) ?? statusText.match(/\b(20\d{2}|199\d)\b/);
-  if (yearMatch) return Number(yearMatch[1]);
-  return new Date().getUTCFullYear();
+  const maxYear = getMaxValidReleaseYear();
+  const extractValid = (text: string): number => {
+    const matches = [...text.matchAll(/\b(20\d{2}|199\d)\b/g)];
+    for (const m of matches) {
+      const yr = Number.parseInt(m[1], 10);
+      if (yr >= MIN_VALID_RELEASE_YEAR && yr <= maxYear) {
+        return yr;
+      }
+    }
+    return 0;
+  };
+  const fromAnnounced = extractValid(yearText);
+  if (fromAnnounced > 0) return fromAnnounced;
+  const relSegment = statusText.match(/(?:released|exp\.\s*release)\s+[^.;]+/i)?.[0] ?? '';
+  return extractValid(relSegment);
 }
 
 function parseAnnouncedDate(yearText: string): string {
@@ -1173,15 +1198,15 @@ export function formatReleaseDateDDMMYYYY(
     }
   }
 
-  // Pass 3: year only
+  // Pass 3: year only (strictly within [2000, currentYear])
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
-    if (parsed) {
+    if (parsed && isValidReleaseYear(parsed.year)) {
       return String(parsed.year);
     }
   }
 
-  return fallbackYear >= 1990 ? String(fallbackYear) : '';
+  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : '';
 }
 
 export function formatDisplaySizeLabel(displaySizeInches: number): string {
@@ -1262,17 +1287,46 @@ export function withFormattedListingFields(device: DeviceDto): DeviceDto {
   };
 }
 
+export function isCancelledUnannouncedPrototype(device: DeviceDto): boolean {
+  const statusRaw = (device.specs?.summary?.status_raw ?? '').toLowerCase();
+  const announced = (device.announced_date || '').toLowerCase();
+  const combined = `${statusRaw} ${announced}`;
+  const hasRealDate = isValidReleaseYear(device.release_year) || (device.release_timestamp_ms ?? 0) > 0;
+  const hasHardware = device.display_size_inches > 0 || device.battery_mah > 0;
+
+  // Exclude cancelled / unannounced / rumored prototypes with no display and no battery
+  if (
+    (device.status === 'rumored' || /\bcancell?ed\b|\bnot\s+(?:officially\s+)?announced\b|\brumou?red\b/i.test(combined)) &&
+    !hasHardware
+  ) {
+    return true;
+  }
+  // Also exclude shell entries that have neither a release date nor display/battery specs
+  if (!hasRealDate && !hasHardware) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Builds an instant lightweight DeviceDto from a listing summary tooltip with zero extra HTTP calls.
+ * Extracts dates STRICTLY from "Announced"/"Released" clauses (never from the model name).
  */
 export function buildSummaryDeviceDto(
   summary: RawDeviceSummary,
   options?: { isLatest?: boolean; regionalVariantNote?: string },
 ): DeviceDto {
   const tip = summary.tooltip || '';
-  const announcedMatch = tip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i);
+  const announcedMatch = tip.match(
+    /Announced\s+((?:[A-Za-z]+\s+\d{1,2},?\s+)?(?:199\d|20\d{2})|[A-Za-z]+\s+(?:199\d|20\d{2})|Q[1-4]\s+(?:199\d|20\d{2})|(?:199\d|20\d{2}))/i,
+  );
+  const releasedMatch = tip.match(
+    /Released\s+((?:199\d|20\d{2})(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?|[A-Za-z]+\s+(?:199\d|20\d{2}))/i,
+  );
   const announcedDate = announcedMatch ? cleanText(announcedMatch[1]) : '';
-  const releaseYear = parseReleaseYear(announcedDate, tip);
+  const releasedDate = releasedMatch ? cleanText(releasedMatch[1]) : '';
+  const statusClause = releasedDate ? `Released ${releasedDate}` : '';
+  const releaseYear = parseReleaseYear(announcedDate, statusClause);
   const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
   const chipsetMatch = tip.match(/display,\s*([^,]+?)\s+chipset/i);
   const chipset = chipsetMatch ? cleanText(chipsetMatch[1]) : '';
@@ -1282,8 +1336,9 @@ export function buildSummaryDeviceDto(
   const memoryVariants = storageMatch
     ? `${maxRamGb > 0 ? `${maxRamGb}GB / ` : ''}${cleanText(storageMatch[1])}`
     : '';
+  const isRumoredOrCancelled = /\bcancell?ed\b|\brumou?red\b|\bnot\s+(?:officially\s+)?announced\b/i.test(tip);
   const isUpcoming = /exp\.\s*release|coming\s*soon|not\s+announced/i.test(tip) && !/released/i.test(tip);
-  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(announcedDate, '', tip);
+  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(announcedDate, releasedDate, statusClause);
 
   return {
     slug: summary.slug,
@@ -1293,12 +1348,12 @@ export function buildSummaryDeviceDto(
     deviceType: summary.deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
-    released_date: '',
+    released_date: releasedDate,
     release_timestamp_ms: releaseTimestampMs,
     displaySize: formatDisplaySizeLabel(displaySizeInches),
     battery: formatBatteryLabel(batteryMah),
-    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, '', tip, releaseYear),
-    status: isUpcoming ? 'upcoming' : 'available',
+    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, releasedDate, statusClause, releaseYear),
+    status: isRumoredOrCancelled ? 'rumored' : isUpcoming ? 'upcoming' : 'available',
     is_latest: options?.isLatest ?? false,
     image_url: normalizeHighResImageUrl(summary.imageUrl),
     imageUrl: normalizeHighResImageUrl(summary.imageUrl),

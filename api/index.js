@@ -980,11 +980,15 @@ var cacheService = new CacheService();
 var EXCLUDED_NAME_PATTERNS = [
   /\bwatch(es|\d+)?\b/i,
   /\bsmartwatch\d*\b/i,
+  /\banywise\b/i,
+  /\bw1\b/i,
   /\bband\s*\d*\b/i,
   /\bmi\s*band\b/i,
   /\bgear\s*(s\d|fit|live|iconx|vr|360)?\b/i,
-  /\bfit\s*\d+\b/i,
+  /\bfit(\s*\d+|\s*pro|\s*se|\s*lite|\s*mini|\s*e|\s*new)?\b/i,
   /\bgalaxy\s*fit\d*\b/i,
+  /\bstrap\b/i,
+  /\bwrist\b/i,
   /\bbuds\d*(\s*\d|\s*pro|\s*fe|\s*live|\s*air|\s*lite|\s*studio|\s*t)?\b/i,
   /\bairpods\d*\b/i,
   /\bfreebuds\d*\b/i,
@@ -1029,7 +1033,8 @@ var EXCLUDED_NAME_PATTERNS = [
 var EXCLUDED_TOOLTIP_PATTERNS = [
   /\b(smartwatch|fitness\s+band|wireless\s+earbuds|smart\s+ring|laptop|router|television)\b/i,
   /\bwatchos\b/i,
-  /\bwear\s*os\b/i
+  /\bwear\s*os\b/i,
+  /\b(anywise|wrist|strap)\b/i
 ];
 var TABLET_PATTERNS = [
   /\bipad\b/i,
@@ -1055,7 +1060,44 @@ var EXCLUDED_BRAND_PATTERNS = [
   /\bblack\s*shark\b/i,
   /\bhmd\b/i
 ];
-function isExcludedDevice(rawName, href = "", tooltip = "") {
+var VERIFIED_CLASSIC_PHONE_PATTERNS = [
+  /\bnokia\s+(1\d{2,3}|2\d{2,3}|3\d{2,3}|5\d{2,3}|6\d{2,3}|7\d{2,3}|8\d{2,3}|asha|[cexn]\d)/i,
+  /\balcatel\s+(10\d{2}|20\d{2}|30\d{2}|ot[-\s]?\d|one\s*touch)/i,
+  /\bmotorola\s+(razr\s*v|v\d|c\d|l\d|f3|w\d{3}|gleam|ex\d)/i,
+  /\bsony(?:\s+ericsson)?\s+[kwczjt]\d{3}/i,
+  /\bsamsung\s+(gt-|sgh-|e\d{3}|b\d{3}|c\d{3}|metro|guru|keystone)/i,
+  /\blg\s+(kp|kf|kg|gb|gd|gm|gs|gu|cookie|chocolate|shine|wine)/i,
+  /\bitel\s+(it\d{4}|magic|super\s*guru|power\s*\d{3}|value\s*\d{3})/i,
+  /\blava\s+(a\d|hero|gem|captain|arc|kkt)/i,
+  /\bmicromax\s+(x\d{3}|joy|bharat\s*1)/i,
+  /\bblu\s+(zoey|tank|diva|jenny|t\d{3}|z\d)/i
+];
+function extractDisplayInchesFromText(text) {
+  if (!text) return 0;
+  const m = text.match(/(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
+  if (!m) return 0;
+  const val = Number.parseFloat(m[1]);
+  return Number.isFinite(val) ? val : 0;
+}
+function isVerifiedClassicPhone(rawName, tooltip) {
+  const combined = `${rawName} ${tooltip}`;
+  if (/\b(watch|smartwatch|watchos|wear\s*os|rtos|heart\s*rate|spo2|fitness|wrist|strap|anywise)\b/i.test(combined)) {
+    return false;
+  }
+  const annMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
+  const announcedYear = annMatch ? Number.parseInt(annMatch[1], 10) : null;
+  if (announcedYear !== null && announcedYear <= 2015 && /\b(phone|smartphone)\b/i.test(tooltip)) {
+    return true;
+  }
+  if (VERIFIED_CLASSIC_PHONE_PATTERNS.some((re) => re.test(rawName))) {
+    return true;
+  }
+  if (/\bfeature\s+phone\b/i.test(tooltip)) {
+    return true;
+  }
+  return false;
+}
+function isExcludedDevice(rawName, href = "", tooltip = "", displaySizeInches = 0) {
   const combined = `${rawName} ${href.replace(/[-_/.]/g, " ")}`;
   if (EXCLUDED_BRAND_PATTERNS.some((re) => re.test(combined))) {
     return true;
@@ -1064,6 +1106,10 @@ function isExcludedDevice(rawName, href = "", tooltip = "") {
     return true;
   }
   if (tooltip && EXCLUDED_TOOLTIP_PATTERNS.some((re) => re.test(tooltip))) {
+    return true;
+  }
+  const inches = displaySizeInches > 0 ? displaySizeInches : extractDisplayInchesFromText(tooltip);
+  if (inches > 0 && inches < 2.5 && !isVerifiedClassicPhone(rawName, tooltip)) {
     return true;
   }
   return false;
@@ -1075,7 +1121,7 @@ function detectDeviceType(rawName, tooltip = "") {
   if (tooltip && /\bandroid\s+tablet\b|\bipados\s+tablet\b|\btablet\b/i.test(tooltip)) {
     return "tablet";
   }
-  const sizeMatch = tooltip.match(/(\d+(?:\.\d+)?)[″"]\s*display/i);
+  const sizeMatch = tooltip.match(/(\d+(?:\.\d+)?)\s*[\u2033"]\s*display/i);
   if (sizeMatch && !/\b(fold\d*|flip\d*|razr\d*|mate\s*x\d*|magic\s*v\d*|find\s*n\d*|open|duo\d*|tri\d*|phantom\s*v)\b/i.test(
     rawName
   )) {
@@ -1387,14 +1433,22 @@ var MONTH_MAP = {
   dec: 11,
   december: 11
 };
+var MIN_VALID_RELEASE_YEAR = 2e3;
+function getMaxValidReleaseYear() {
+  return (/* @__PURE__ */ new Date()).getUTCFullYear();
+}
+function isValidReleaseYear(year) {
+  return Number.isInteger(year) && year >= MIN_VALID_RELEASE_YEAR && year <= getMaxValidReleaseYear();
+}
 function parseDateComponents(raw) {
   const s = cleanText(raw);
   if (!s) return null;
+  const maxYear = getMaxValidReleaseYear();
   const ymd = s.match(/\b(20\d{2}|199\d),?\s+([A-Za-z]+)(?:\s+(\d{1,2}))?\b/);
   if (ymd) {
     const monthIdx = MONTH_MAP[ymd[2].toLowerCase()];
-    if (monthIdx !== void 0) {
-      const year = Number.parseInt(ymd[1], 10);
+    const year = Number.parseInt(ymd[1], 10);
+    if (monthIdx !== void 0 && year >= 1990 && year <= maxYear) {
       const day = ymd[3] ? Math.min(31, Math.max(1, Number.parseInt(ymd[3], 10))) : 1;
       return { year, month: monthIdx, day, hasMonth: true };
     }
@@ -1402,15 +1456,18 @@ function parseDateComponents(raw) {
   const mdy = s.match(/\b([A-Za-z]+)(?:\s+(\d{1,2}))?,?\s+(20\d{2}|199\d)\b/);
   if (mdy) {
     const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
-    if (monthIdx !== void 0) {
-      const year = Number.parseInt(mdy[3], 10);
+    const year = Number.parseInt(mdy[3], 10);
+    if (monthIdx !== void 0 && year >= 1990 && year <= maxYear) {
       const day = mdy[2] ? Math.min(31, Math.max(1, Number.parseInt(mdy[2], 10))) : 1;
       return { year, month: monthIdx, day, hasMonth: true };
     }
   }
   const yrOnly = s.match(/\b(20\d{2}|199\d)\b/);
   if (yrOnly) {
-    return { year: Number.parseInt(yrOnly[1], 10), month: 0, day: 1, hasMonth: false };
+    const year = Number.parseInt(yrOnly[1], 10);
+    if (year >= 1990 && year <= maxYear) {
+      return { year, month: 0, day: 1, hasMonth: false };
+    }
   }
   return null;
 }
@@ -1466,9 +1523,21 @@ function isValidLatestDevice(device) {
   return true;
 }
 function parseReleaseYear(yearText, statusText) {
-  const yearMatch = yearText.match(/\b(20\d{2}|199\d)\b/) ?? statusText.match(/\b(20\d{2}|199\d)\b/);
-  if (yearMatch) return Number(yearMatch[1]);
-  return (/* @__PURE__ */ new Date()).getUTCFullYear();
+  const maxYear = getMaxValidReleaseYear();
+  const extractValid = (text) => {
+    const matches = [...text.matchAll(/\b(20\d{2}|199\d)\b/g)];
+    for (const m of matches) {
+      const yr = Number.parseInt(m[1], 10);
+      if (yr >= MIN_VALID_RELEASE_YEAR && yr <= maxYear) {
+        return yr;
+      }
+    }
+    return 0;
+  };
+  const fromAnnounced = extractValid(yearText);
+  if (fromAnnounced > 0) return fromAnnounced;
+  const relSegment = statusText.match(/(?:released|exp\.\s*release)\s+[^.;]+/i)?.[0] ?? "";
+  return extractValid(relSegment);
 }
 function parseAnnouncedDate(yearText) {
   const cleaned = cleanText(yearText);
@@ -2216,11 +2285,11 @@ function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw =
   }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
-    if (parsed) {
+    if (parsed && isValidReleaseYear(parsed.year)) {
       return String(parsed.year);
     }
   }
-  return fallbackYear >= 1990 ? String(fallbackYear) : "";
+  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : "";
 }
 function formatDisplaySizeLabel(displaySizeInches) {
   if (!Number.isFinite(displaySizeInches) || displaySizeInches <= 0) return "";
@@ -2279,11 +2348,32 @@ function withFormattedListingFields(device) {
     releaseDate
   };
 }
+function isCancelledUnannouncedPrototype(device) {
+  const statusRaw = (device.specs?.summary?.status_raw ?? "").toLowerCase();
+  const announced = (device.announced_date || "").toLowerCase();
+  const combined = `${statusRaw} ${announced}`;
+  const hasRealDate = isValidReleaseYear(device.release_year) || (device.release_timestamp_ms ?? 0) > 0;
+  const hasHardware = device.display_size_inches > 0 || device.battery_mah > 0;
+  if ((device.status === "rumored" || /\bcancell?ed\b|\bnot\s+(?:officially\s+)?announced\b|\brumou?red\b/i.test(combined)) && !hasHardware) {
+    return true;
+  }
+  if (!hasRealDate && !hasHardware) {
+    return true;
+  }
+  return false;
+}
 function buildSummaryDeviceDto(summary, options) {
   const tip = summary.tooltip || "";
-  const announcedMatch = tip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i);
+  const announcedMatch = tip.match(
+    /Announced\s+((?:[A-Za-z]+\s+\d{1,2},?\s+)?(?:199\d|20\d{2})|[A-Za-z]+\s+(?:199\d|20\d{2})|Q[1-4]\s+(?:199\d|20\d{2})|(?:199\d|20\d{2}))/i
+  );
+  const releasedMatch = tip.match(
+    /Released\s+((?:199\d|20\d{2})(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?|[A-Za-z]+\s+(?:199\d|20\d{2}))/i
+  );
   const announcedDate = announcedMatch ? cleanText(announcedMatch[1]) : "";
-  const releaseYear = parseReleaseYear(announcedDate, tip);
+  const releasedDate = releasedMatch ? cleanText(releasedMatch[1]) : "";
+  const statusClause = releasedDate ? `Released ${releasedDate}` : "";
+  const releaseYear = parseReleaseYear(announcedDate, statusClause);
   const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
   const chipsetMatch = tip.match(/display,\s*([^,]+?)\s+chipset/i);
   const chipset = chipsetMatch ? cleanText(chipsetMatch[1]) : "";
@@ -2291,8 +2381,9 @@ function buildSummaryDeviceDto(summary, options) {
   const maxRamGb = parseFirstInt(tip, /(\d{1,2})\s*GB\s*RAM/i);
   const storageMatch = tip.match(/(\d{2,4}\s*GB|\d\s*TB)\s+storage/i);
   const memoryVariants = storageMatch ? `${maxRamGb > 0 ? `${maxRamGb}GB / ` : ""}${cleanText(storageMatch[1])}` : "";
+  const isRumoredOrCancelled = /\bcancell?ed\b|\brumou?red\b|\bnot\s+(?:officially\s+)?announced\b/i.test(tip);
   const isUpcoming = /exp\.\s*release|coming\s*soon|not\s+announced/i.test(tip) && !/released/i.test(tip);
-  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(announcedDate, "", tip);
+  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(announcedDate, releasedDate, statusClause);
   return {
     slug: summary.slug,
     brand_slug: summary.brandSlug,
@@ -2301,12 +2392,12 @@ function buildSummaryDeviceDto(summary, options) {
     deviceType: summary.deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
-    released_date: "",
+    released_date: releasedDate,
     release_timestamp_ms: releaseTimestampMs,
     displaySize: formatDisplaySizeLabel(displaySizeInches),
     battery: formatBatteryLabel(batteryMah),
-    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, "", tip, releaseYear),
-    status: isUpcoming ? "upcoming" : "available",
+    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, releasedDate, statusClause, releaseYear),
+    status: isRumoredOrCancelled ? "rumored" : isUpcoming ? "upcoming" : "available",
     is_latest: options?.isLatest ?? false,
     image_url: normalizeHighResImageUrl(summary.imageUrl),
     imageUrl: normalizeHighResImageUrl(summary.imageUrl),
@@ -2479,14 +2570,18 @@ var TTL_RAW_PAGE_SECONDS = 6 * 60 * 60;
 var EXPECTED_CARDS_PER_PAGE = 40;
 function extractYearFromTooltip(tooltip) {
   if (!tooltip) return null;
-  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (announcedMatch) return Number.parseInt(announcedMatch[1], 10);
+  const maxYear = (/* @__PURE__ */ new Date()).getUTCFullYear();
+  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+(?:\d{1,2},?\s+)?|Q[1-4]\s+)?(199\d|20\d{2})\b/i);
+  if (announcedMatch) {
+    const yr = Number.parseInt(announcedMatch[1], 10);
+    if (yr >= 1990 && yr <= maxYear) return yr;
+  }
   const statusMatch = tooltip.match(/\b(?:released|exp\.\s*release)\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (statusMatch) return Number.parseInt(statusMatch[1], 10);
-  const safeMatch = tooltip.match(
-    /\b(199\d|20\d{2})\b(?!\s*(?:mAh|Wh|nits?|Hz|GB|MB|TB|MP|mm|g|W|px|p|x)\b)/i
-  );
-  return safeMatch ? Number.parseInt(safeMatch[1], 10) : null;
+  if (statusMatch) {
+    const yr = Number.parseInt(statusMatch[1], 10);
+    if (yr >= 1990 && yr <= maxYear) return yr;
+  }
+  return null;
 }
 function buildPageUrl(basePath, page, pageTemplate) {
   const cleanBase = basePath.trim().replace(/^\/+/, "");
@@ -2678,9 +2773,9 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
     }
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
     const sorted = items.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
-      if (a.year !== null && b.year !== null && a.year !== b.year) {
-        return b.year - a.year;
-      }
+      const ya = a.year ?? 0;
+      const yb = b.year ?? 0;
+      if (ya !== yb) return yb - ya;
       return a.idx - b.idx;
     }).map((e) => e.item);
     const hasNextPage2 = rawPage.hasNextPage && !rawPage.reachedPre2000;
@@ -2743,9 +2838,9 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
     upstreamPage++;
   }
   const sortedCollected = collected.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
-    if (a.year !== null && b.year !== null && a.year !== b.year) {
-      return b.year - a.year;
-    }
+    const ya = a.year ?? 0;
+    const yb = b.year ?? 0;
+    if (ya !== yb) return yb - ya;
     return a.idx - b.idx;
   }).map((e) => e.item);
   const start = (safePage - 1) * pageSize;
@@ -2925,7 +3020,12 @@ async function fetchDeviceBySlug(slug, options) {
   if (!parsed) {
     throw new UpstreamError(`Could not parse device specifications for "${slug}"`, 502, false);
   }
-  if (isExcludedDevice(`${parsed.brand_name} ${parsed.model_name}`, normalizedSlug, parsed.os_and_ui) || /\b(watchos|wear\s*os)\b/i.test(parsed.os_and_ui)) {
+  if (isExcludedDevice(
+    `${parsed.brand_name} ${parsed.model_name}`,
+    normalizedSlug,
+    parsed.os_and_ui,
+    parsed.display_size_inches
+  ) || /\b(watchos|wear\s*os)\b/i.test(parsed.os_and_ui)) {
     throw new UpstreamError(
       `Device "${slug}" is excluded (only phones and tablets are supported)`,
       404,
@@ -3013,13 +3113,16 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
       const filtered = mapSummariesInstant(listing.items).filter(
-        (d) => (d.release_year === 0 || d.release_year >= 2e3) && !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui)
+        (d) => (d.release_year === 0 || isValidReleaseYear(d.release_year)) && !isCancelledUnannouncedPrototype(d) && !isExcludedDevice(
+          `${d.brand_name} ${d.model_name}`,
+          d.slug,
+          d.os_and_ui,
+          d.display_size_inches
+        )
       );
-      const sorted = filtered.map((d, idx) => ({ d, idx })).sort((a, b) => {
-        const ta = a.d.release_timestamp_ms ?? 0;
-        const tb = b.d.release_timestamp_ms ?? 0;
-        if (ta > 0 && tb > 0 && ta !== tb) {
-          return tb - ta;
+      const sorted = filtered.map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
+        if (a.sortDate !== b.sortDate) {
+          return b.sortDate - a.sortDate;
         }
         return a.idx - b.idx;
       }).map((e) => e.d);
@@ -3145,7 +3248,12 @@ function sortAndFilterLatest(devices, type, sourceOrder) {
   for (const raw of devices) {
     const formatted = withFormattedListingFields(raw);
     if (type !== "all" && formatted.deviceType !== type) continue;
-    if (isExcludedDevice(`${formatted.brand_name} ${formatted.model_name}`, formatted.slug, formatted.os_and_ui)) {
+    if (isExcludedDevice(
+      `${formatted.brand_name} ${formatted.model_name}`,
+      formatted.slug,
+      formatted.os_and_ui,
+      formatted.display_size_inches
+    )) {
       continue;
     }
     if (!isValidLatestDevice(formatted)) continue;

@@ -197,15 +197,19 @@ const EXPECTED_CARDS_PER_PAGE = 40;
 
 function extractYearFromTooltip(tooltip: string): number | null {
   if (!tooltip) return null;
-  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (announcedMatch) return Number.parseInt(announcedMatch[1], 10);
+  const maxYear = new Date().getUTCFullYear();
+  // Extract STRICTLY from Announced / Released clauses, never from the model name (e.g. "Alcatel 2040").
+  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+(?:\d{1,2},?\s+)?|Q[1-4]\s+)?(199\d|20\d{2})\b/i);
+  if (announcedMatch) {
+    const yr = Number.parseInt(announcedMatch[1], 10);
+    if (yr >= 1990 && yr <= maxYear) return yr;
+  }
   const statusMatch = tooltip.match(/\b(?:released|exp\.\s*release)\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (statusMatch) return Number.parseInt(statusMatch[1], 10);
-  // Avoid matching capacities/specs like "1990 mAh", "2000 nits", "1998 g".
-  const safeMatch = tooltip.match(
-    /\b(199\d|20\d{2})\b(?!\s*(?:mAh|Wh|nits?|Hz|GB|MB|TB|MP|mm|g|W|px|p|x)\b)/i,
-  );
-  return safeMatch ? Number.parseInt(safeMatch[1], 10) : null;
+  if (statusMatch) {
+    const yr = Number.parseInt(statusMatch[1], 10);
+    if (yr >= 1990 && yr <= maxYear) return yr;
+  }
+  return null;
 }
 
 function buildPageUrl(basePath: string, page: number, pageTemplate?: string): string {
@@ -493,13 +497,13 @@ export async function fetchBrandListing(
       }
     }
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
-    // Re-order newest -> oldest only when both items carry an explicit year; preserve GSMArena order on ties.
+    // Order dated items newest -> oldest; push undated items (null year) strictly to the bottom.
     const sorted = items
       .map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) }))
       .sort((a, b) => {
-        if (a.year !== null && b.year !== null && a.year !== b.year) {
-          return b.year - a.year;
-        }
+        const ya = a.year ?? 0;
+        const yb = b.year ?? 0;
+        if (ya !== yb) return yb - ya;
         return a.idx - b.idx;
       })
       .map((e) => e.item);
@@ -575,13 +579,13 @@ export async function fetchBrandListing(
     upstreamPage++;
   }
 
-  // Order newest -> oldest by explicit year, preserving GSMArena's internal order on ties/unknowns.
+  // Order dated items newest -> oldest; push undated items strictly to the bottom.
   const sortedCollected = collected
     .map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) }))
     .sort((a, b) => {
-      if (a.year !== null && b.year !== null && a.year !== b.year) {
-        return b.year - a.year;
-      }
+      const ya = a.year ?? 0;
+      const yb = b.year ?? 0;
+      if (ya !== yb) return yb - ya;
       return a.idx - b.idx;
     })
     .map((e) => e.item);
@@ -827,7 +831,12 @@ export async function fetchDeviceBySlug(
   }
 
   if (
-    isExcludedDevice(`${parsed.brand_name} ${parsed.model_name}`, normalizedSlug, parsed.os_and_ui) ||
+    isExcludedDevice(
+      `${parsed.brand_name} ${parsed.model_name}`,
+      normalizedSlug,
+      parsed.os_and_ui,
+      parsed.display_size_inches,
+    ) ||
     /\b(watchos|wear\s*os)\b/i.test(parsed.os_and_ui)
   ) {
     throw new UpstreamError(
