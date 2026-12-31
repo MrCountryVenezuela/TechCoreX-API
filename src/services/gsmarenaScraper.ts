@@ -12,8 +12,10 @@ import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
 import { fetchHtml, UpstreamError } from './httpClient.js';
 import {
   extractReviewPath,
+  normalizeHighResImageUrl,
   parseBoxContentsFromReviewHtml,
   parseDeviceDetailHtml,
+  pickBestSrcsetUrl,
 } from './specParser.js';
 
 const BASE_URL = 'https://www.gsmarena.com';
@@ -68,7 +70,10 @@ function parseDeviceList(
     if (/(?:^|\/)[a-z0-9_-]+-phones-(?:f-)?\d+/i.test(href)) return;
 
     const $img = $a.find('img').first();
-    const imageUrl = ($img.attr('src') ?? $img.attr('data-src') ?? '').trim() || null;
+    const rawImgSrc =
+      pickBestSrcsetUrl($img.attr('srcset')) ||
+      ($img.attr('data-src') ?? $img.attr('src') ?? '').trim();
+    const imageUrl = normalizeHighResImageUrl(rawImgSrc);
     const tooltip = ($img.attr('title') ?? '').trim();
 
     const $label = $a.find('strong span, strong, span').first();
@@ -655,7 +660,7 @@ export async function fetchLatestListing(
       ? TABLET_MAKER_SLUGS
       : type === 'phone'
         ? LATEST_PHONE_MAKER_SLUGS
-        : [...new Set([...LATEST_PHONE_MAKER_SLUGS, 'lenovo', 'huawei'])];
+        : [...new Set([...LATEST_PHONE_MAKER_SLUGS, ...TABLET_MAKER_SLUGS])];
 
   const tasks: Array<Promise<RawDeviceSummary[]>> = [];
 

@@ -148,6 +148,7 @@ export interface DeviceDto {
   status: DeviceStatusKey;
   is_latest: boolean;
   image_url: string | null;
+  imageUrl?: string | null;
   accent_hex: string | null;
   camera_style: number;
   performance_score: number;

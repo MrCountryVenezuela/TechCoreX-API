@@ -22,6 +22,64 @@ function cleanText(input: string | undefined | null): string {
     .trim();
 }
 
+/**
+ * Upgrades thumbnail/compressed GSMArena image URLs to their original high-resolution source.
+ */
+export function normalizeHighResImageUrl(rawUrl: string | null | undefined): string | null {
+  const cleaned = cleanText(rawUrl);
+  if (!cleaned || cleaned.startsWith('data:')) return null;
+
+  let normalized = cleaned;
+  if (normalized.startsWith('//')) {
+    normalized = `https:${normalized}`;
+  } else if (normalized.startsWith('/')) {
+    normalized = `https://www.gsmarena.com${normalized}`;
+  } else if (normalized.startsWith('http://')) {
+    normalized = `https://${normalized.slice('http://'.length)}`;
+  }
+
+  // Upgrade GSMArena compressed thumbnail paths to full-resolution originals.
+  normalized = normalized
+    .replace(/\/vv\/(?:smallpic|thumbs?)\//i, '/vv/bigpic/')
+    .replace(/\/imgroot\/news\/(\d+)\/(\d+)\/([^/]+)\/-344x215\//i, '/imgroot/news/$1/$2/$3/')
+    .replace(/[-_](?:thumb|small)(\.(?:jpe?g|png|webp))(?=[?#]|$)/i, '$1');
+
+  // Strip resize/compression query params if present.
+  try {
+    const parsed = new URL(normalized);
+    for (const param of ['w', 'width', 'h', 'height', 'resize', 'q', 'quality', 'fit']) {
+      parsed.searchParams.delete(param);
+    }
+    normalized = parsed.toString();
+  } catch {
+    // Keep normalized string if not a standard absolute URL.
+  }
+
+  return normalized;
+}
+
+/**
+ * Picks the highest-resolution candidate from an HTML srcset attribute if present.
+ */
+export function pickBestSrcsetUrl(srcset: string | undefined | null): string | null {
+  const raw = cleanText(srcset);
+  if (!raw) return null;
+  let bestUrl: string | null = null;
+  let bestScore = -1;
+  for (const part of raw.split(',')) {
+    const tokens = part.trim().split(/\s+/);
+    if (!tokens[0]) continue;
+    const descriptor = tokens[1] ?? '';
+    const num = Number.parseFloat(descriptor);
+    const score = Number.isFinite(num) ? num : 1;
+    if (score >= bestScore) {
+      bestScore = score;
+      bestUrl = tokens[0];
+    }
+  }
+  return bestUrl;
+}
+
 const MONTH_MAP: Record<string, number> = {
   jan: 0, january: 0,
   feb: 1, february: 1,
@@ -732,7 +790,13 @@ export function parseDeviceDetailHtml(
   if (!brand) return null;
 
   const modelName = normalizeModelName(rawTitle, brand);
-  const imageUrl = cleanText($('.specs-photo-main img').first().attr('src')) || null;
+  const $photoImg = $('.specs-photo-main img').first();
+  const rawPhotoSrc =
+    pickBestSrcsetUrl($photoImg.attr('srcset')) ||
+    cleanText($photoImg.attr('data-src')) ||
+    cleanText($photoImg.attr('src')) ||
+    cleanText($('meta[property="og:image"]').first().attr('content'));
+  const imageUrl = normalizeHighResImageUrl(rawPhotoSrc);
   const pageText = cleanText($('#specs-list').text());
 
   const specByAttr = new Map<string, string>();
@@ -1015,6 +1079,7 @@ export function parseDeviceDetailHtml(
     status,
     is_latest: isLatest,
     image_url: imageUrl,
+    imageUrl,
     accent_hex: brand.accentHex,
     camera_style: brand.cameraStyle,
     performance_score: performanceScore,
@@ -1132,6 +1197,49 @@ export function formatBatteryLabel(batteryMah: number): string {
   return `${Math.round(batteryMah)} mAh`;
 }
 
+/**
+ * Converts a DD/MM/YYYY (or YYYY) release date strictly into a comparable YYYYMMDD integer
+ * for deterministic newest -> oldest sorting.
+ */
+export function releaseDateToSortableInt(device: DeviceDto): number {
+  const formatted =
+    device.releaseDate ||
+    formatReleaseDateDDMMYYYY(
+      device.announced_date || device.specs?.summary?.announced_date || '',
+      device.released_date ?? device.specs?.summary?.released_date ?? '',
+      device.specs?.summary?.status_raw ?? '',
+      device.release_year,
+    );
+
+  const dmy = formatted.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (dmy) {
+    const day = Number.parseInt(dmy[1], 10);
+    const month = Number.parseInt(dmy[2], 10);
+    const year = Number.parseInt(dmy[3], 10);
+    return year * 10000 + month * 100 + day;
+  }
+
+  const yr = formatted.match(/^(\d{4})$/);
+  if (yr) {
+    return Number.parseInt(yr[1], 10) * 10000 + 101;
+  }
+
+  const ts =
+    device.release_timestamp_ms && device.release_timestamp_ms > 0
+      ? device.release_timestamp_ms
+      : parseExactReleaseTimestamp(
+          device.announced_date,
+          device.released_date ?? device.specs?.summary?.released_date ?? '',
+          device.specs?.summary?.status_raw ?? '',
+        ).timestampMs;
+  if (ts > 0) {
+    const dt = new Date(ts);
+    return dt.getUTCFullYear() * 10000 + (dt.getUTCMonth() + 1) * 100 + dt.getUTCDate();
+  }
+
+  return 0;
+}
+
 export function withFormattedListingFields(device: DeviceDto): DeviceDto {
   const displaySize = device.displaySize || formatDisplaySizeLabel(device.display_size_inches);
   const battery = device.battery || formatBatteryLabel(device.battery_mah);
@@ -1142,9 +1250,12 @@ export function withFormattedListingFields(device: DeviceDto): DeviceDto {
       device.specs?.summary?.status_raw ?? '',
       device.release_year,
     ) || device.releaseDate || '';
+  const hdImage = normalizeHighResImageUrl(device.image_url ?? device.imageUrl);
 
   return {
     ...device,
+    image_url: hdImage,
+    imageUrl: hdImage,
     displaySize,
     battery,
     releaseDate,
@@ -1189,7 +1300,8 @@ export function buildSummaryDeviceDto(
     releaseDate: formatReleaseDateDDMMYYYY(announcedDate, '', tip, releaseYear),
     status: isUpcoming ? 'upcoming' : 'available',
     is_latest: options?.isLatest ?? false,
-    image_url: summary.imageUrl,
+    image_url: normalizeHighResImageUrl(summary.imageUrl),
+    imageUrl: normalizeHighResImageUrl(summary.imageUrl),
     accent_hex: summary.accentHex,
     camera_style: summary.cameraStyle,
     performance_score: computePerformanceScore({

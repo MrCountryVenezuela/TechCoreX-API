@@ -23,6 +23,7 @@ import {
   buildSummaryDeviceDto,
   isValidLatestDevice,
   parseExactReleaseTimestamp,
+  releaseDateToSortableInt,
   withFormattedListingFields,
 } from './specParser.js';
 
@@ -306,40 +307,47 @@ async function enrichLatestCandidate(summary: RawDeviceSummary): Promise<DeviceD
   }
 }
 
-function sortAndFilterLatest(devices: DeviceDto[], type: LatestTypeFilter): DeviceDto[] {
-  const valid = devices
-    .map((d) => withFormattedListingFields(d))
-    .filter(
-      (d) =>
-        (type === 'all' || d.deviceType === type) &&
-        !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui) &&
-        isValidLatestDevice(d),
-    );
+function sortAndFilterLatest(
+  devices: DeviceDto[],
+  type: LatestTypeFilter,
+  sourceOrder?: Map<string, number>,
+): DeviceDto[] {
+  const deduped = new Map<string, DeviceDto>();
+  for (const raw of devices) {
+    const formatted = withFormattedListingFields(raw);
+    if (type !== 'all' && formatted.deviceType !== type) continue;
+    if (isExcludedDevice(`${formatted.brand_name} ${formatted.model_name}`, formatted.slug, formatted.os_and_ui)) {
+      continue;
+    }
+    if (!isValidLatestDevice(formatted)) continue;
+    if (!deduped.has(formatted.slug)) {
+      deduped.set(formatted.slug, formatted);
+    }
+  }
 
+  const valid = [...deduped.values()].map((device, fallbackIdx) => ({
+    device,
+    sortDate: releaseDateToSortableInt(device),
+    sourceIdx: sourceOrder?.get(device.slug) ?? Number.MAX_SAFE_INTEGER - 10000 + fallbackIdx,
+  }));
+
+  // Strict newest -> oldest using releaseDate (DD/MM/YYYY -> YYYYMMDD),
+  // breaking exact date ties by original source appearance order.
   valid.sort((a, b) => {
-    const ta =
-      a.release_timestamp_ms && a.release_timestamp_ms > 0
-        ? a.release_timestamp_ms
-        : parseExactReleaseTimestamp(
-            a.announced_date,
-            a.released_date ?? a.specs?.summary?.released_date ?? '',
-            a.specs?.summary?.status_raw ?? '',
-          ).timestampMs;
-    const tb =
-      b.release_timestamp_ms && b.release_timestamp_ms > 0
-        ? b.release_timestamp_ms
-        : parseExactReleaseTimestamp(
-            b.announced_date,
-            b.released_date ?? b.specs?.summary?.released_date ?? '',
-            b.specs?.summary?.status_raw ?? '',
-          ).timestampMs;
-    return tb - ta;
+    if (b.sortDate !== a.sortDate) {
+      return b.sortDate - a.sortDate;
+    }
+    return a.sourceIdx - b.sourceIdx;
   });
 
-  return valid.slice(0, 20);
+  return valid.slice(0, 20).map((entry) => entry.device);
 }
 
-function scheduleLatestEnrichment(type: LatestTypeFilter, candidates: RawDeviceSummary[]): void {
+function scheduleLatestEnrichment(
+  type: LatestTypeFilter,
+  candidates: RawDeviceSummary[],
+  sourceOrder: Map<string, number>,
+): void {
   const taskKey = `enrich:latest:${type}`;
   if (enrichmentInFlight.has(taskKey)) return;
 
@@ -387,6 +395,7 @@ function scheduleLatestEnrichment(type: LatestTypeFilter, candidates: RawDeviceS
       const refreshed = sortAndFilterLatest(
         mapSummariesInstant(candidates, { isLatest: true }),
         type,
+        sourceOrder,
       );
       if (refreshed.length > 0) {
         cacheService.set(`latest:${type}`, refreshed, TTL_LIST_SECONDS);
@@ -415,7 +424,16 @@ export async function getLatestDevices(
           !isExcludedDevice(s.rawName, s.sourcePath, s.tooltip),
       );
 
-      // Preliminary sort by tooltip release timestamp descending so the newest devices go first.
+      // Preserve exact original source appearance order for deterministic same-date tie-breaking.
+      const sourceOrder = new Map<string, number>();
+      filteredRaw.forEach((item, index) => {
+        if (!sourceOrder.has(item.slug)) {
+          sourceOrder.set(item.slug, index);
+        }
+      });
+
+      // Preliminary sort by tooltip release timestamp descending (preserving source order on ties)
+      // so enrichment prioritizes the actual newest phones and tablets.
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
         const ta = parseExactReleaseTimestamp(
           (a.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
@@ -429,14 +447,20 @@ export async function getLatestDevices(
         ).timestampMs;
         const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
         const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
-        return sb - sa;
+        if (sb !== sa) return sb - sa;
+        return (sourceOrder.get(a.slug) ?? 0) - (sourceOrder.get(b.slug) ?? 0);
       });
 
+      // For type=all ("Todos"), explicitly combine both recent phones AND tablets before slicing.
+      const instantPool: DeviceDto[] = mapSummariesInstant(sortedCandidates, { isLatest: true });
+      if (type === 'all') {
+        const cachedPhones = cacheService.get<DeviceDto[]>('latest:phone')?.value ?? [];
+        const cachedTablets = cacheService.get<DeviceDto[]>('latest:tablet')?.value ?? [];
+        instantPool.push(...cachedPhones, ...cachedTablets);
+      }
+
       // Instant pass: reuse cached 24h details + tooltip summaries with zero blocking HTTP calls.
-      let valid = sortAndFilterLatest(
-        mapSummariesInstant(sortedCandidates, { isLatest: true }),
-        type,
-      );
+      let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
 
       // Cold-start fallback: only if instant pass returned fewer than 5 devices, run ONE fast
       // parallel Promise.allSettled batch (up to 8 devices, 2.5s timeout each).
@@ -449,13 +473,14 @@ export async function getLatestDevices(
           .filter((r): r is PromiseFulfilledResult<DeviceDto> => r.status === 'fulfilled')
           .map((r) => r.value);
         valid = sortAndFilterLatest(
-          [...enrichedQuick, ...mapSummariesInstant(sortedCandidates.slice(8), { isLatest: true })],
+          [...enrichedQuick, ...instantPool],
           type,
+          sourceOrder,
         );
       }
 
       // Enrich remaining missing details in background without blocking this HTTP response.
-      scheduleLatestEnrichment(type, sortedCandidates);
+      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder);
 
       return valid;
     },
@@ -578,7 +603,7 @@ export async function searchDevices(
       }
 
       const start = (safePage - 1) * PAGE_SIZE;
-      return ranked.slice(start, start + PAGE_SIZE);
+      return ranked.slice(start, start + PAGE_SIZE).map((d) => withFormattedListingFields(d));
     },
     { shouldCache: (items) => items.length > 0, swr: true },
   );
@@ -602,6 +627,6 @@ export async function getDeviceDetail(
 
   return {
     ...result,
-    value: applyRegionalNote(result.value, countryCode),
+    value: applyRegionalNote(withFormattedListingFields(result.value), countryCode),
   };
 }
