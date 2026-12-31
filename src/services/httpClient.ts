@@ -19,8 +19,8 @@ export interface FetchHtmlOptions {
   retryOn429?: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 10000;
-const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_TIMEOUT_MS = 6500;
+const DEFAULT_MAX_RETRIES = 2;
 const BASE_BACKOFF_MS = 600;
 
 function sleep(ms: number): Promise<void> {

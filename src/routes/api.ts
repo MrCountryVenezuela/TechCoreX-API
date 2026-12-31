@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { renderPrivacyPolicyHtml } from '../pages/privacyPolicy.js';
 import {
+  TTL_CDN_LIST_SECONDS,
   TTL_DEVICE_SECONDS,
   TTL_LIST_SECONDS,
   TTL_SEARCH_SECONDS,
@@ -28,7 +29,7 @@ apiRouter.get('/privacy', (c) => {
 
 apiRouter.get('/brands', async (c) => {
   const result = await getAllBrands();
-  c.header('Cache-Control', cdnCacheHeader(TTL_LIST_SECONDS, 86400));
+  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<BrandDto[]> = {
@@ -49,7 +50,7 @@ apiRouter.get('/brands/:slug', async (c) => {
   const country = c.req.query('country');
 
   const result = await getDevicesByBrand(slug, page, country);
-  c.header('Cache-Control', cdnCacheHeader(TTL_LIST_SECONDS, 86400));
+  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<DeviceDto[]> = {
@@ -75,7 +76,7 @@ apiRouter.get('/latest', async (c) => {
     rawType === 'phone' || rawType === 'tablet' ? rawType : 'all';
 
   const result = await getLatestDevices(country, type);
-  c.header('Cache-Control', cdnCacheHeader(TTL_LIST_SECONDS, 86400));
+  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<DeviceDto[]> = {

@@ -18,7 +18,7 @@ import {
   inferBrandSlugsFromQuery,
   type LatestTypeFilter,
 } from './gsmarenaScraper.js';
-import { UpstreamError, runWithConcurrency } from './httpClient.js';
+import { UpstreamError } from './httpClient.js';
 import {
   buildSummaryDeviceDto,
   isValidLatestDevice,
@@ -27,8 +27,9 @@ import {
 } from './specParser.js';
 
 const PAGE_SIZE = 20;
-const BRAND_ENRICH_CONCURRENCY = 5;
-const BRAND_ENRICH_DEADLINE_MS = 9000;
+const ENRICH_BATCH_CONCURRENCY = 5;
+const ENRICH_DEVICE_TIMEOUT_MS = 2500;
+const enrichmentInFlight = new Set<string>();
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
   const note = resolveRegionalNote(countryCode);
@@ -160,69 +161,24 @@ export async function getDevicesByBrand(
         })
         .map((e) => e.d);
 
-      // Enrich devices on the requested page missing displaySize, battery, or exact DD/MM/YYYY date
-      // with strictly bounded concurrency (5 simultaneous requests) and 24h caching per device.
-      const exactDateRe = /^\d{2}\/\d{2}\/\d{4}$/;
-      const missingIndices: number[] = [];
-      for (let i = 0; i < sorted.length; i++) {
-        const d = sorted[i];
-        const hasDisplay = Boolean(d.displaySize) && d.display_size_inches > 0;
-        const hasBattery = Boolean(d.battery) && d.battery_mah > 0;
-        const hasFullDate = Boolean(d.releaseDate && exactDateRe.test(d.releaseDate));
-        if (!hasDisplay || !hasBattery || !hasFullDate) {
-          missingIndices.push(i);
-        }
-      }
-
-      if (missingIndices.length > 0) {
-        let rateLimited = false;
-        await runWithConcurrency(
-          missingIndices,
-          BRAND_ENRICH_CONCURRENCY,
-          BRAND_ENRICH_DEADLINE_MS,
-          async (itemIdx, remainingMs) => {
-            if (rateLimited) return null;
-            const target = sorted[itemIdx];
-            const cachedDetail =
-              cacheService.get<DeviceDto>(`device:${target.slug}`) ??
-              cacheService.get<DeviceDto>(`latest-detail:${target.slug}`);
-            if (cachedDetail) {
-              sorted[itemIdx] = withFormattedListingFields(cachedDetail.value);
-              return cachedDetail.value;
-            }
-            try {
-              const detailed = await fetchDeviceBySlug(target.slug, {
-                hintBrandSlug: brand.slug,
-                timeoutMs: Math.min(4500, remainingMs),
-                skipReviewFetch: true,
-              });
-              const enrichedDto = withFormattedListingFields(detailed);
-              cacheService.set(`latest-detail:${target.slug}`, enrichedDto, TTL_DEVICE_SECONDS);
-              sorted[itemIdx] = enrichedDto;
-              return enrichedDto;
-            } catch (error) {
-              if (error instanceof UpstreamError && error.statusCode === 429) {
-                rateLimited = true;
-              }
-              return null;
-            }
-          },
-        );
-      }
-
+      // Non-blocking: return listing immediately (< 800ms) with tooltip + cached details.
       const items = sorted.map((d) => withFormattedListingFields(d));
-
       const currentPage = listing.currentPage || listing.page || safePage;
       const hasNextPage = listing.hasNextPage;
       const totalPages = Math.max(1, listing.totalPages, currentPage + (hasNextPage ? 1 : 0));
 
-      return {
+      const payload: BrandPagePayload = {
         items,
         page: currentPage,
         currentPage,
         hasNextPage,
         totalPages,
       };
+
+      // Trigger fast background enrichment (Promise.allSettled, 2.5s timeout, batches of 5)
+      scheduleBrandEnrichment(brand.slug, safePage, items);
+
+      return payload;
     },
     {
       isValid: isValidBrandPagePayload,
@@ -242,6 +198,87 @@ export async function getDevicesByBrand(
   };
 }
 
+const EXACT_DATE_RE = /^\d{2}\/\d{2}\/\d{4}$/;
+
+function needsListingEnrichment(device: DeviceDto): boolean {
+  const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
+  const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
+  const hasFullDate = Boolean(device.releaseDate && EXACT_DATE_RE.test(device.releaseDate));
+  return !hasDisplay || !hasBattery || !hasFullDate;
+}
+
+function scheduleBrandEnrichment(
+  brandSlug: string,
+  page: number,
+  snapshotItems: DeviceDto[],
+): void {
+  const taskKey = `enrich:brand:${brandSlug}:p${page}`;
+  if (enrichmentInFlight.has(taskKey)) return;
+
+  const missing = snapshotItems.filter(needsListingEnrichment);
+  if (missing.length === 0) return;
+
+  enrichmentInFlight.add(taskKey);
+  void (async () => {
+    try {
+      let rateLimited = false;
+      const updates = new Map<string, DeviceDto>();
+
+      for (let i = 0; i < missing.length && !rateLimited; i += ENRICH_BATCH_CONCURRENCY) {
+        const batch = missing.slice(i, i + ENRICH_BATCH_CONCURRENCY);
+        const settled = await Promise.allSettled(
+          batch.map(async (target) => {
+            const cachedDetail =
+              cacheService.get<DeviceDto>(`device:${target.slug}`) ??
+              cacheService.get<DeviceDto>(`latest-detail:${target.slug}`);
+            if (cachedDetail) {
+              return withFormattedListingFields(cachedDetail.value);
+            }
+            const detailed = await fetchDeviceBySlug(target.slug, {
+              hintBrandSlug: brandSlug,
+              timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
+              skipReviewFetch: true,
+              maxRetries: 0,
+              retryOn429: false,
+            });
+            const formatted = withFormattedListingFields(detailed);
+            cacheService.set(`latest-detail:${target.slug}`, formatted, TTL_DEVICE_SECONDS);
+            return formatted;
+          }),
+        );
+
+        for (const outcome of settled) {
+          if (outcome.status === 'fulfilled') {
+            updates.set(outcome.value.slug, outcome.value);
+          } else if (
+            outcome.reason instanceof UpstreamError &&
+            outcome.reason.statusCode === 429
+          ) {
+            rateLimited = true;
+          }
+        }
+      }
+
+      if (updates.size > 0) {
+        const cacheKey = `brand:${brandSlug}:p${page}`;
+        const existing = cacheService.get<BrandPagePayload>(cacheKey)?.value;
+        if (existing && Array.isArray(existing.items)) {
+          const mergedItems = existing.items.map((item) => updates.get(item.slug) ?? item);
+          cacheService.set(
+            cacheKey,
+            { ...existing, items: mergedItems },
+            TTL_LIST_SECONDS,
+          );
+        }
+      }
+    } catch {
+      // Never leak unhandled errors from background enrichment.
+    } finally {
+      enrichmentInFlight.delete(taskKey);
+    }
+  })();
+}
+
 async function enrichLatestCandidate(summary: RawDeviceSummary): Promise<DeviceDto> {
   const fullCached = cacheService.get<DeviceDto>(`device:${summary.slug}`);
   if (fullCached) {
@@ -256,15 +293,110 @@ async function enrichLatestCandidate(summary: RawDeviceSummary): Promise<DeviceD
   try {
     const detailed = await fetchDeviceBySlug(summary.slug, {
       hintBrandSlug: summary.brandSlug,
-      timeoutMs: 4500,
+      timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
       skipReviewFetch: true,
+      maxRetries: 0,
+      retryOn429: false,
     });
-    const flagged = { ...detailed, is_latest: true };
+    const flagged = withFormattedListingFields({ ...detailed, is_latest: true });
     cacheService.set(`latest-detail:${summary.slug}`, flagged, TTL_DEVICE_SECONDS);
     return flagged;
   } catch {
-    return buildSummaryDeviceDto(summary, { isLatest: true });
+    return withFormattedListingFields(buildSummaryDeviceDto(summary, { isLatest: true }));
   }
+}
+
+function sortAndFilterLatest(devices: DeviceDto[], type: LatestTypeFilter): DeviceDto[] {
+  const valid = devices
+    .map((d) => withFormattedListingFields(d))
+    .filter(
+      (d) =>
+        (type === 'all' || d.deviceType === type) &&
+        !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui) &&
+        isValidLatestDevice(d),
+    );
+
+  valid.sort((a, b) => {
+    const ta =
+      a.release_timestamp_ms && a.release_timestamp_ms > 0
+        ? a.release_timestamp_ms
+        : parseExactReleaseTimestamp(
+            a.announced_date,
+            a.released_date ?? a.specs?.summary?.released_date ?? '',
+            a.specs?.summary?.status_raw ?? '',
+          ).timestampMs;
+    const tb =
+      b.release_timestamp_ms && b.release_timestamp_ms > 0
+        ? b.release_timestamp_ms
+        : parseExactReleaseTimestamp(
+            b.announced_date,
+            b.released_date ?? b.specs?.summary?.released_date ?? '',
+            b.specs?.summary?.status_raw ?? '',
+          ).timestampMs;
+    return tb - ta;
+  });
+
+  return valid.slice(0, 20);
+}
+
+function scheduleLatestEnrichment(type: LatestTypeFilter, candidates: RawDeviceSummary[]): void {
+  const taskKey = `enrich:latest:${type}`;
+  if (enrichmentInFlight.has(taskKey)) return;
+
+  const missing = candidates
+    .filter(
+      (s) =>
+        !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
+        !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
+    )
+    .slice(0, 20);
+  if (missing.length === 0) return;
+
+  enrichmentInFlight.add(taskKey);
+  void (async () => {
+    try {
+      let rateLimited = false;
+      for (let i = 0; i < missing.length && !rateLimited; i += ENRICH_BATCH_CONCURRENCY) {
+        const batch = missing.slice(i, i + ENRICH_BATCH_CONCURRENCY);
+        const settled = await Promise.allSettled(
+          batch.map((item) =>
+            fetchDeviceBySlug(item.slug, {
+              hintBrandSlug: item.brandSlug,
+              timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
+              skipReviewFetch: true,
+              maxRetries: 0,
+              retryOn429: false,
+            }).then((detailed) => {
+              const flagged = withFormattedListingFields({ ...detailed, is_latest: true });
+              cacheService.set(`latest-detail:${item.slug}`, flagged, TTL_DEVICE_SECONDS);
+              return flagged;
+            }),
+          ),
+        );
+        for (const outcome of settled) {
+          if (
+            outcome.status === 'rejected' &&
+            outcome.reason instanceof UpstreamError &&
+            outcome.reason.statusCode === 429
+          ) {
+            rateLimited = true;
+          }
+        }
+      }
+
+      const refreshed = sortAndFilterLatest(
+        mapSummariesInstant(candidates, { isLatest: true }),
+        type,
+      );
+      if (refreshed.length > 0) {
+        cacheService.set(`latest:${type}`, refreshed, TTL_LIST_SECONDS);
+      }
+    } catch {
+      // Never leak unhandled rejections from background enrichment.
+    } finally {
+      enrichmentInFlight.delete(taskKey);
+    }
+  })();
 }
 
 export async function getLatestDevices(
@@ -283,7 +415,7 @@ export async function getLatestDevices(
           !isExcludedDevice(s.rawName, s.sourcePath, s.tooltip),
       );
 
-      // Preliminary sort by tooltip release timestamp descending so we enrich the ACTUAL newest devices.
+      // Preliminary sort by tooltip release timestamp descending so the newest devices go first.
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
         const ta = parseExactReleaseTimestamp(
           (a.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
@@ -295,58 +427,44 @@ export async function getLatestDevices(
           '',
           b.tooltip,
         ).timestampMs;
-        // Prioritize homepage devices (no tooltip) slightly ahead of unknown dates so they get enriched too.
         const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
         const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
         return sb - sa;
       });
 
-      // Enrich top 20 candidates in parallel (batches of 5 with tiny breathing room to avoid 429)
-      const toEnrich = sortedCandidates.slice(0, 20);
-      const enriched: DeviceDto[] = [];
-      const concurrency = 5;
-      for (let i = 0; i < toEnrich.length; i += concurrency) {
-        const batch = toEnrich.slice(i, i + concurrency);
-        const batchResults = await Promise.all(batch.map((item) => enrichLatestCandidate(item)));
-        enriched.push(...batchResults);
-      }
-
-      const valid = enriched.filter(
-        (d) =>
-          (type === 'all' || d.deviceType === type) &&
-          !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui) &&
-          isValidLatestDevice(d),
+      // Instant pass: reuse cached 24h details + tooltip summaries with zero blocking HTTP calls.
+      let valid = sortAndFilterLatest(
+        mapSummariesInstant(sortedCandidates, { isLatest: true }),
+        type,
       );
 
-      // Strict sort: newest -> oldest by exact real release date (year, month, day).
-      valid.sort((a, b) => {
-        const ta =
-          a.release_timestamp_ms && a.release_timestamp_ms > 0
-            ? a.release_timestamp_ms
-            : parseExactReleaseTimestamp(
-                a.announced_date,
-                a.released_date ?? a.specs?.summary?.released_date ?? '',
-                a.specs?.summary?.status_raw ?? '',
-              ).timestampMs;
-        const tb =
-          b.release_timestamp_ms && b.release_timestamp_ms > 0
-            ? b.release_timestamp_ms
-            : parseExactReleaseTimestamp(
-                b.announced_date,
-                b.released_date ?? b.specs?.summary?.released_date ?? '',
-                b.specs?.summary?.status_raw ?? '',
-              ).timestampMs;
-        return tb - ta;
-      });
+      // Cold-start fallback: only if instant pass returned fewer than 5 devices, run ONE fast
+      // parallel Promise.allSettled batch (up to 8 devices, 2.5s timeout each).
+      if (valid.length < 5) {
+        const quickBatch = sortedCandidates.slice(0, 8);
+        const settled = await Promise.allSettled(
+          quickBatch.map((item) => enrichLatestCandidate(item)),
+        );
+        const enrichedQuick = settled
+          .filter((r): r is PromiseFulfilledResult<DeviceDto> => r.status === 'fulfilled')
+          .map((r) => r.value);
+        valid = sortAndFilterLatest(
+          [...enrichedQuick, ...mapSummariesInstant(sortedCandidates.slice(8), { isLatest: true })],
+          type,
+        );
+      }
 
-      return valid.slice(0, 20);
+      // Enrich remaining missing details in background without blocking this HTTP response.
+      scheduleLatestEnrichment(type, sortedCandidates);
+
+      return valid;
     },
     { shouldCache: (items) => items.length > 0, swr: true },
   );
 
   return {
     ...result,
-    value: result.value.map((d) => applyRegionalNote(d, countryCode)),
+    value: result.value.map((d) => applyRegionalNote(withFormattedListingFields(d), countryCode)),
   };
 }
 

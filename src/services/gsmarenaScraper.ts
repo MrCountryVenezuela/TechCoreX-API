@@ -164,14 +164,25 @@ export async function fetchMakersDirectory(): Promise<Record<string, MakerInfo>>
   return result.value;
 }
 
+function lookupMakerInfo(
+  makers: Record<string, MakerInfo> | undefined,
+  brand: BrandDefinition,
+): MakerInfo | undefined {
+  if (!makers) return undefined;
+  const targetName = brand.gsmarenaMakerName.toLowerCase();
+  return (
+    makers[targetName] ??
+    Object.values(makers).find((info) =>
+      info.path.toLowerCase().startsWith(`${targetName}-phones-`),
+    )
+  );
+}
+
 export async function resolveBrandPath(brand: BrandDefinition): Promise<string> {
-  try {
-    const makers = await fetchMakersDirectory();
-    const match = makers[brand.gsmarenaMakerName.toLowerCase()];
-    if (match?.path) return match.path;
-  } catch {
-    // Fall back to curated maker path if makers.php3 is temporarily unreachable.
-  }
+  // Prefer already-cached makers.php3 directory to avoid extra upstream calls on cold starts.
+  const cachedMakers = cacheService.get<Record<string, MakerInfo>>('gsmarena:makers')?.value;
+  const match = lookupMakerInfo(cachedMakers, brand);
+  if (match?.path) return match.path;
   return brand.gsmarenaPath;
 }
 
@@ -427,23 +438,11 @@ export async function fetchBrandListing(
   pageSize = 20,
 ): Promise<BrandPageResult> {
   const safePage = Math.max(1, Math.floor(page));
-  let basePath = brand.gsmarenaPath;
-  let expectedDeviceCount = 0;
-  try {
-    const makers = await fetchMakersDirectory();
-    const targetName = brand.gsmarenaMakerName.toLowerCase();
-    const match =
-      makers[targetName] ??
-      Object.values(makers).find((info) =>
-        info.path.toLowerCase().startsWith(`${targetName}-phones-`),
-      );
-    if (match?.path) {
-      basePath = match.path;
-      expectedDeviceCount = match.deviceCount;
-    }
-  } catch {
-    // Fall back to curated maker path if makers.php3 is temporarily unreachable.
-  }
+  // Use cached makers directory if available; never block brand listings on an extra makers.php3 call.
+  const cachedMakers = cacheService.get<Record<string, MakerInfo>>('gsmarena:makers')?.value;
+  const cachedMatch = lookupMakerInfo(cachedMakers, brand);
+  let basePath = cachedMatch?.path ?? brand.gsmarenaPath;
+  let expectedDeviceCount = cachedMatch?.deviceCount ?? 0;
 
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
 
@@ -455,14 +454,39 @@ export async function fetchBrandListing(
             ?.value?.pageTemplate
         : undefined;
 
-    const rawPage = await fetchRawMakerPage(
-      brand.gsmarenaMakerName,
-      basePath,
-      safePage,
-      brand.slug,
-      expectedDeviceCount,
-      page1Cached,
-    );
+    let rawPage: RawUpstreamPage;
+    try {
+      rawPage = await fetchRawMakerPage(
+        brand.gsmarenaMakerName,
+        basePath,
+        safePage,
+        brand.slug,
+        expectedDeviceCount,
+        page1Cached,
+      );
+    } catch (error) {
+      // Only query makers.php3 dynamically if the curated static path returned 404.
+      if (error instanceof UpstreamError && error.statusCode === 404 && !cachedMatch) {
+        const makers = await fetchMakersDirectory();
+        const resolved = lookupMakerInfo(makers, brand);
+        if (resolved?.path && resolved.path !== basePath) {
+          basePath = resolved.path;
+          expectedDeviceCount = resolved.deviceCount;
+          rawPage = await fetchRawMakerPage(
+            brand.gsmarenaMakerName,
+            basePath,
+            safePage,
+            brand.slug,
+            expectedDeviceCount,
+            page1Cached,
+          );
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
     // Re-order newest -> oldest only when both items carry an explicit year; preserve GSMArena order on ties.
     const sorted = items
@@ -737,7 +761,13 @@ export function inferBrandSlugsFromQuery(query: string): string[] {
  */
 export async function fetchDeviceBySlug(
   slug: string,
-  options?: { hintBrandSlug?: string; timeoutMs?: number; skipReviewFetch?: boolean },
+  options?: {
+    hintBrandSlug?: string;
+    timeoutMs?: number;
+    skipReviewFetch?: boolean;
+    maxRetries?: number;
+    retryOn429?: boolean;
+  },
 ): Promise<DeviceDto> {
   const normalizedSlug = hrefToSlug(slug);
   let sourcePath = getRememberedPath(normalizedSlug);
@@ -779,7 +809,8 @@ export async function fetchDeviceBySlug(
   const html = await fetchHtml(`${BASE_URL}/${sourcePath}`, {
     referer: `${BASE_URL}/`,
     timeoutMs: options?.timeoutMs,
-    maxRetries: 0,
+    maxRetries: options?.maxRetries ?? 0,
+    retryOn429: options?.retryOn429 ?? false,
   });
 
   const parsed = parseDeviceDetailHtml(html, normalizedSlug, {

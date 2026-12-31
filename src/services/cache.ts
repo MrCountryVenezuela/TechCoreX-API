@@ -1,6 +1,7 @@
 import NodeCache from 'node-cache';
 
-export const TTL_LIST_SECONDS = 6 * 60 * 60; // 6 hours (/brands, /brands/:slug, /latest)
+export const TTL_LIST_SECONDS = 6 * 60 * 60; // 6 hours in-memory (/brands, /brands/:slug, /latest)
+export const TTL_CDN_LIST_SECONDS = 60 * 60; // 1 hour Vercel Edge CDN (s-maxage=3600)
 export const TTL_SEARCH_SECONDS = 60 * 60; // 1 hour (/search)
 export const TTL_DEVICE_SECONDS = 24 * 60 * 60; // 24 hours (/devices/:slug)
 export const TTL_MAKERS_SECONDS = 24 * 60 * 60; // 24 hours (makers.php3 directory)
