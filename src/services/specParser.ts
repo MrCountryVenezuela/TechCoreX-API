@@ -1509,6 +1509,9 @@ export function formatReleaseDateDDMMYYYY(
  * (distinguishing e.g. "25/12/2026" from a padded "01/12/2026" summary).
  */
 export function hasExactReleaseDay(device: DeviceDto): boolean {
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test((device.releaseDate ?? '').trim())) {
+    return true;
+  }
   return parseExactReleaseTimestamp(
     device.announced_date || device.specs?.summary?.announced_date || '',
     device.released_date ?? device.specs?.summary?.released_date ?? '',

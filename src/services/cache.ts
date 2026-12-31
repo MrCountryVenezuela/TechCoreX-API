@@ -6,7 +6,7 @@ export const TTL_SEARCH_SECONDS = 60 * 60; // 1 hour (/search)
 export const TTL_DEVICE_SECONDS = 24 * 60 * 60; // 24 hours (/devices/:slug)
 export const TTL_MAKERS_SECONDS = 24 * 60 * 60; // 24 hours (makers.php3 directory)
 
-const MAX_STALE_ENTRIES = 1000;
+const MAX_STALE_ENTRIES = 2500;
 
 export interface CacheResult<T> {
   value: T;

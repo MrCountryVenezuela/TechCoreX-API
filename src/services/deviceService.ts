@@ -31,10 +31,11 @@ import {
 } from './specParser.js';
 
 const PAGE_SIZE = 20;
-const ENRICH_DEVICE_TIMEOUT_MS = 2400;
-const LATEST_ENRICH_TIMEOUT_MS = 3000;
-const BRAND_PAGE1_ENRICH_LIMIT = 4;
-const BRAND_PAGE1_ENRICH_DEADLINE_MS = 2200;
+const LISTING_HYDRATE_CONCURRENCY = 6;
+const HYDRATE_DEVICE_TIMEOUT_MS = 2800;
+const BRAND_HYDRATE_DEADLINE_MS = 8000;
+const LATEST_HYDRATE_DEADLINE_MS = 8000;
+const LATEST_HYDRATE_LIMIT = 32;
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
   const note = resolveRegionalNote(countryCode);
@@ -170,59 +171,35 @@ export async function getDevicesByBrand(
         })
         .map((e) => withFormattedListingFields(e.d));
 
-      // On page 1 ONLY, run a small, bounded, rate-limit-aware enrichment pass on the top newest
-      // items so Vercel returns exact DD/MM/YYYY dates immediately WITHOUT triggering 50-request 429 storms.
-      let items = baseSorted;
-      if (safePage === 1 && !isRateLimited()) {
-        const targets = baseSorted
-          .filter(needsListingEnrichment)
-          .slice(0, BRAND_PAGE1_ENRICH_LIMIT);
+      // Hydrate every device on this page that lacks an exact DD/MM/YYYY date (or basic specs)
+      // in parallel with bounded concurrency (6) and 24h node-cache persistence.
+      const hydrated = await hydrateListingDevices(baseSorted, {
+        concurrency: LISTING_HYDRATE_CONCURRENCY,
+        deadlineMs: BRAND_HYDRATE_DEADLINE_MS,
+        perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
+        hintBrandSlug: brand.slug,
+      });
 
-        if (targets.length > 0) {
-          const enrichedResults = await runWithConcurrency(
-            targets,
-            2,
-            BRAND_PAGE1_ENRICH_DEADLINE_MS,
-            async (target, remainingMs) => {
-              if (isRateLimited()) return null;
-              const cachedDetail =
-                cacheService.get<DeviceDto>(`device:${target.slug}`) ??
-                cacheService.get<DeviceDto>(`latest-detail:${target.slug}`);
-              if (cachedDetail) {
-                return withFormattedListingFields(cachedDetail.value);
-              }
-              const detailed = await fetchDeviceBySlug(target.slug, {
-                hintBrandSlug: brand.slug,
-                timeoutMs: Math.min(ENRICH_DEVICE_TIMEOUT_MS, Math.max(800, remainingMs - 150)),
-                skipReviewFetch: true,
-                maxRetries: 0,
-                retryOn429: false,
-              });
-              const formatted = withFormattedListingFields(detailed);
-              cacheService.set(`latest-detail:${target.slug}`, formatted, TTL_DEVICE_SECONDS);
-              return formatted;
-            },
-          );
-
-          const updates = new Map<string, DeviceDto>();
-          for (const enriched of enrichedResults) {
-            if (enriched) updates.set(enriched.slug, enriched);
+      const items = hydrated
+        .filter(
+          (d) =>
+            (d.release_year === 0 || isValidReleaseYear(d.release_year)) &&
+            !isCancelledUnannouncedPrototype(d) &&
+            !isExcludedDevice(
+              `${d.brand_name} ${d.model_name}`,
+              d.slug,
+              d.os_and_ui,
+              d.display_size_inches,
+            ),
+        )
+        .map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) }))
+        .sort((a, b) => {
+          if (a.sortDate !== b.sortDate) {
+            return b.sortDate - a.sortDate;
           }
-
-          if (updates.size > 0) {
-            items = baseSorted
-              .map((item) => withFormattedListingFields(updates.get(item.slug) ?? item))
-              .map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) }))
-              .sort((a, b) => {
-                if (a.sortDate !== b.sortDate) {
-                  return b.sortDate - a.sortDate;
-                }
-                return a.idx - b.idx;
-              })
-              .map((e) => e.d);
-          }
-        }
-      }
+          return a.idx - b.idx;
+        })
+        .map((e) => withFormattedListingFields(e.d));
 
       const currentPage = listing.currentPage || listing.page || safePage;
       const hasNextPage = listing.hasNextPage;
@@ -256,7 +233,7 @@ export async function getDevicesByBrand(
   };
 }
 
-function needsListingEnrichment(device: DeviceDto): boolean {
+function needsListingHydration(device: DeviceDto): boolean {
   if (device.specs) return false;
   const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
   const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
@@ -264,35 +241,98 @@ function needsListingEnrichment(device: DeviceDto): boolean {
   return !hasDisplay || !hasBattery || !hasFullDate;
 }
 
-async function enrichLatestCandidate(summary: RawDeviceSummary, timeoutMs = LATEST_ENRICH_TIMEOUT_MS): Promise<DeviceDto> {
-  const fullCached = cacheService.get<DeviceDto>(`device:${summary.slug}`);
+async function hydrateSingleDevice(
+  slug: string,
+  options: { hintBrandSlug?: string; timeoutMs: number },
+): Promise<DeviceDto | null> {
+  const fullCached = cacheService.get<DeviceDto>(`device:${slug}`);
   if (fullCached) {
-    return { ...fullCached.value, is_latest: true };
+    return withFormattedListingFields(fullCached.value);
   }
 
-  const lightCached = cacheService.get<DeviceDto>(`latest-detail:${summary.slug}`);
+  const lightCached = cacheService.get<DeviceDto>(`latest-detail:${slug}`);
   if (lightCached) {
-    return { ...lightCached.value, is_latest: true };
+    return withFormattedListingFields(lightCached.value);
   }
 
   if (isRateLimited()) {
-    return withFormattedListingFields(buildSummaryDeviceDto(summary, { isLatest: true }));
+    return null;
   }
 
-  try {
-    const detailed = await fetchDeviceBySlug(summary.slug, {
-      hintBrandSlug: summary.brandSlug,
-      timeoutMs,
-      skipReviewFetch: true,
-      maxRetries: 0,
-      retryOn429: false,
-    });
-    const flagged = withFormattedListingFields({ ...detailed, is_latest: true });
-    cacheService.set(`latest-detail:${summary.slug}`, flagged, TTL_DEVICE_SECONDS);
-    return flagged;
-  } catch {
-    return withFormattedListingFields(buildSummaryDeviceDto(summary, { isLatest: true }));
+  const result = await cacheService.getOrLoad<DeviceDto>(
+    `latest-detail:${slug}`,
+    TTL_DEVICE_SECONDS,
+    async () => {
+      const detailed = await fetchDeviceBySlug(slug, {
+        hintBrandSlug: options.hintBrandSlug,
+        timeoutMs: options.timeoutMs,
+        skipReviewFetch: true,
+        maxRetries: 0,
+        retryOn429: false,
+      });
+      return withFormattedListingFields(detailed);
+    },
+    { swr: true, shouldCache: (d) => Boolean(d?.slug) },
+  );
+
+  return withFormattedListingFields(result.value);
+}
+
+async function hydrateListingDevices(
+  devices: DeviceDto[],
+  options: {
+    concurrency?: number;
+    deadlineMs: number;
+    perDeviceTimeoutMs?: number;
+    hintBrandSlug?: string;
+    isLatest?: boolean;
+  },
+): Promise<DeviceDto[]> {
+  if (devices.length === 0) return [];
+
+  const seenTargets = new Set<string>();
+  const targets: DeviceDto[] = [];
+  for (const device of devices) {
+    if (!needsListingHydration(device)) continue;
+    if (seenTargets.has(device.slug)) continue;
+    seenTargets.add(device.slug);
+    targets.push(device);
   }
+
+  const updates = new Map<string, DeviceDto>();
+  if (targets.length > 0 && !isRateLimited()) {
+    const hydratedResults = await runWithConcurrency(
+      targets,
+      options.concurrency ?? LISTING_HYDRATE_CONCURRENCY,
+      options.deadlineMs,
+      async (target, remainingMs) => {
+        if (isRateLimited()) return null;
+        return hydrateSingleDevice(target.slug, {
+          hintBrandSlug: target.brand_slug || options.hintBrandSlug,
+          timeoutMs: Math.min(
+            options.perDeviceTimeoutMs ?? HYDRATE_DEVICE_TIMEOUT_MS,
+            Math.max(800, remainingMs - 150),
+          ),
+        });
+      },
+    );
+
+    for (const hydrated of hydratedResults) {
+      if (hydrated) {
+        updates.set(hydrated.slug, hydrated);
+      }
+    }
+  }
+
+  return devices.map((item) => {
+    const hydrated = updates.get(item.slug);
+    if (!hydrated) return withFormattedListingFields(item);
+    const merged =
+      options.isLatest !== undefined
+        ? { ...hydrated, is_latest: options.isLatest }
+        : { ...hydrated, is_latest: item.is_latest };
+    return withFormattedListingFields(merged);
+  });
 }
 
 function sortAndFilterLatest(
@@ -410,40 +450,49 @@ export async function getLatestDevices(
         instantPool.push(...cachedPhones, ...cachedTablets);
       }
 
-      // Enrich uncached homepage items + top recent tablets within a bounded deadline & polite concurrency (3)
-      // so /v1/latest returns real exact DD/MM/YYYY dates on Vercel without burning GSMArena's 429 quota.
-      const homepageMissing = sortedCandidates.filter(
-        (s) =>
-          s.fromHomepageLatest &&
-          !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
-          !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
-      );
-      const makerTabletMissing = sortedCandidates.filter(
-        (s) =>
-          !s.fromHomepageLatest &&
-          s.deviceType === 'tablet' &&
-          !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
-          !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
-      );
-      const quickBatch = [...homepageMissing.slice(0, 12), ...makerTabletMissing.slice(0, 4)];
-      const enrichedQuick: DeviceDto[] = [];
-      if (quickBatch.length > 0 && !isRateLimited()) {
-        const results = await runWithConcurrency(
-          quickBatch,
-          3,
-          5500,
-          async (item, remainingMs) => {
-            if (isRateLimited()) return null;
-            return enrichLatestCandidate(item, Math.min(LATEST_ENRICH_TIMEOUT_MS, Math.max(900, remainingMs - 150)));
-          },
-        );
-        for (const item of results) {
-          if (item) enrichedQuick.push(item);
-        }
+      // Deduplicate candidates in priority order (homepage first, then top makers; include tablets for type=all).
+      const uniquePool: DeviceDto[] = [];
+      const seenPool = new Set<string>();
+      for (const device of instantPool) {
+        if (seenPool.has(device.slug)) continue;
+        seenPool.add(device.slug);
+        uniquePool.push(device);
       }
 
+      const candidatesToHydrate: DeviceDto[] = [];
+      const seenHydrate = new Set<string>();
+      const pushCandidate = (device: DeviceDto) => {
+        if (candidatesToHydrate.length >= LATEST_HYDRATE_LIMIT) return;
+        if (seenHydrate.has(device.slug)) return;
+        seenHydrate.add(device.slug);
+        candidatesToHydrate.push(device);
+      };
+
+      for (const device of uniquePool) {
+        if (homepageLatestSlugs.has(device.slug)) pushCandidate(device);
+      }
+      if (type === 'all') {
+        let tabletsAdded = 0;
+        for (const device of uniquePool) {
+          if (device.deviceType === 'tablet' && tabletsAdded < 8) {
+            pushCandidate(device);
+            tabletsAdded++;
+          }
+        }
+      }
+      for (const device of uniquePool) {
+        pushCandidate(device);
+      }
+
+      const hydratedCandidates = await hydrateListingDevices(candidatesToHydrate, {
+        concurrency: LISTING_HYDRATE_CONCURRENCY,
+        deadlineMs: LATEST_HYDRATE_DEADLINE_MS,
+        perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
+        isLatest: true,
+      });
+
       const valid = sortAndFilterLatest(
-        [...enrichedQuick, ...instantPool],
+        [...hydratedCandidates, ...instantPool],
         type,
         sourceOrder,
         homepageLatestSlugs,
@@ -506,6 +555,10 @@ function collectCachedDevices(): DeviceDto[] {
   // Prefer enriched 24h device entries first.
   for (const device of cacheService.valuesWithPrefix<DeviceDto>('device:')) {
     bySlug.set(device.slug, device);
+  }
+
+  for (const device of cacheService.valuesWithPrefix<DeviceDto>('latest-detail:')) {
+    if (!bySlug.has(device.slug)) bySlug.set(device.slug, device);
   }
 
   for (const list of cacheService.valuesWithPrefix<DeviceDto[]>('latest:')) {
