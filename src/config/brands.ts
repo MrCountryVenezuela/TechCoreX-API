@@ -556,6 +556,42 @@ export function resolveSupportedBrand(
 }
 
 /**
+ * Resolves a device brand among the 38 supported brands, or constructs a clean
+ * dynamic BrandDefinition for valid homepage releases (e.g. Oukitel, Hotwav)
+ * without adding them to the canonical 38-brand directory.
+ */
+export function resolveBrandOrDynamic(
+  rawName: string,
+  hintBrandSlug?: string,
+): BrandDefinition | null {
+  const supported = resolveSupportedBrand(rawName, hintBrandSlug);
+  if (supported) return supported;
+
+  const cleaned = rawName.trim();
+  if (!cleaned) return null;
+  if (/\b(black\s*shark|hmd)\b/i.test(cleaned)) return null;
+
+  const firstToken = cleaned.split(/\s+/)[0]?.trim() ?? '';
+  if (!firstToken || firstToken.length < 2) return null;
+
+  const slug = firstToken.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  if (!slug || slug === 'black-shark' || slug === 'hmd') return null;
+
+  const escaped = firstToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    slug,
+    name: firstToken,
+    accentHex: '#38BDF8',
+    cameraStyle: 1,
+    countryOrigin: '',
+    defaultCount: 1,
+    gsmarenaPath: '',
+    gsmarenaMakerName: slug,
+    stripPrefixPattern: new RegExp(`^${escaped}\\s+`, 'i'),
+  };
+}
+
+/**
  * Strips redundant parent/brand prefix so TechCore X renders clean model names
  * like "Redmi Note 14 Pro" instead of "Xiaomi Redmi Note 14 Pro".
  */

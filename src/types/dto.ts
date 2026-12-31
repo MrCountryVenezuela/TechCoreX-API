@@ -214,4 +214,5 @@ export interface RawDeviceSummary {
   deviceType: DeviceTypeKey;
   accentHex: string;
   cameraStyle: number;
+  fromHomepageLatest?: boolean;
 }

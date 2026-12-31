@@ -33,6 +33,7 @@ import {
 const PAGE_SIZE = 20;
 const ENRICH_BATCH_CONCURRENCY = 5;
 const ENRICH_DEVICE_TIMEOUT_MS = 2500;
+const LATEST_ENRICH_TIMEOUT_MS = 4000;
 const enrichmentInFlight = new Set<string>();
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
@@ -307,7 +308,7 @@ async function enrichLatestCandidate(summary: RawDeviceSummary): Promise<DeviceD
   try {
     const detailed = await fetchDeviceBySlug(summary.slug, {
       hintBrandSlug: summary.brandSlug,
-      timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
+      timeoutMs: LATEST_ENRICH_TIMEOUT_MS,
       skipReviewFetch: true,
       maxRetries: 0,
       retryOn429: false,
@@ -324,6 +325,7 @@ function sortAndFilterLatest(
   devices: DeviceDto[],
   type: LatestTypeFilter,
   sourceOrder?: Map<string, number>,
+  homepageLatestSlugs?: Set<string>,
 ): DeviceDto[] {
   const deduped = new Map<string, DeviceDto>();
   for (const raw of devices) {
@@ -339,34 +341,45 @@ function sortAndFilterLatest(
     ) {
       continue;
     }
-    if (!isValidLatestDevice(formatted)) continue;
+    const isFromHomepage = homepageLatestSlugs?.has(formatted.slug) ?? false;
+    if (!isFromHomepage && !isValidLatestDevice(formatted)) continue;
     if (!deduped.has(formatted.slug)) {
       deduped.set(formatted.slug, formatted);
     }
   }
 
-  const valid = [...deduped.values()].map((device, fallbackIdx) => ({
+  const allEntries = [...deduped.values()].map((device, fallbackIdx) => ({
     device,
     sortDate: releaseDateToSortableInt(device),
+    isFromHomepage: homepageLatestSlugs?.has(device.slug) ?? false,
     sourceIdx: sourceOrder?.get(device.slug) ?? Number.MAX_SAFE_INTEGER - 10000 + fallbackIdx,
   }));
 
-  // Strict newest -> oldest using releaseDate (DD/MM/YYYY -> YYYYMMDD),
-  // breaking exact date ties by original source appearance order.
-  valid.sort((a, b) => {
-    if (b.sortDate !== a.sortDate) {
-      return b.sortDate - a.sortDate;
-    }
-    return a.sourceIdx - b.sourceIdx;
-  });
+  // Dated devices sorted strictly newest -> oldest (YYYYMMDD / YYYYMM00) breaking ties by GSMArena order.
+  const dated = allEntries
+    .filter((entry) => entry.sortDate > 0)
+    .sort((a, b) => {
+      if (b.sortDate !== a.sortDate) {
+        return b.sortDate - a.sortDate;
+      }
+      return a.sourceIdx - b.sourceIdx;
+    });
 
-  return valid.slice(0, 20).map((entry) => entry.device);
+  // Undated homepage devices (e.g. rumored phones directly on GSMArena's "Latest devices" module)
+  // are preserved in their exact homepage order instead of being dropped by older maker items.
+  const undatedHomepage = allEntries
+    .filter((entry) => entry.sortDate === 0 && entry.isFromHomepage)
+    .sort((a, b) => a.sourceIdx - b.sourceIdx);
+
+  const datedLimit = Math.max(0, 24 - undatedHomepage.length);
+  return [...dated.slice(0, datedLimit), ...undatedHomepage].map((entry) => entry.device);
 }
 
 function scheduleLatestEnrichment(
   type: LatestTypeFilter,
   candidates: RawDeviceSummary[],
   sourceOrder: Map<string, number>,
+  homepageLatestSlugs: Set<string>,
 ): void {
   const taskKey = `enrich:latest:${type}`;
   if (enrichmentInFlight.has(taskKey)) return;
@@ -377,7 +390,7 @@ function scheduleLatestEnrichment(
         !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
         !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
     )
-    .slice(0, 20);
+    .slice(0, 24);
   if (missing.length === 0) return;
 
   enrichmentInFlight.add(taskKey);
@@ -416,6 +429,7 @@ function scheduleLatestEnrichment(
         mapSummariesInstant(candidates, { isLatest: true }),
         type,
         sourceOrder,
+        homepageLatestSlugs,
       );
       if (refreshed.length > 0) {
         cacheService.set(`latest:${type}`, refreshed, TTL_LIST_SECONDS);
@@ -444,16 +458,19 @@ export async function getLatestDevices(
           !isExcludedDevice(s.rawName, s.sourcePath, s.tooltip),
       );
 
-      // Preserve exact original source appearance order for deterministic same-date tie-breaking.
+      // Preserve exact original source appearance order (GSMArena homepage first).
       const sourceOrder = new Map<string, number>();
+      const homepageLatestSlugs = new Set<string>();
       filteredRaw.forEach((item, index) => {
         if (!sourceOrder.has(item.slug)) {
           sourceOrder.set(item.slug, index);
         }
+        if (item.fromHomepageLatest) {
+          homepageLatestSlugs.add(item.slug);
+        }
       });
 
-      // Preliminary sort by tooltip release timestamp descending (preserving source order on ties)
-      // so enrichment prioritizes the actual newest phones and tablets.
+      // Preliminary sort: homepage items stay prioritized first, then tooltip release timestamp descending.
       const tooltipTs = (tooltip: string): number => {
         const announcedClause =
           tooltip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? '';
@@ -466,11 +483,15 @@ export async function getLatestDevices(
         ).timestampMs;
       };
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
+        const ha = a.fromHomepageLatest ? 1 : 0;
+        const hb = b.fromHomepageLatest ? 1 : 0;
+        if (hb !== ha) return hb - ha;
+        if (ha === 1 && hb === 1) {
+          return (sourceOrder.get(a.slug) ?? 0) - (sourceOrder.get(b.slug) ?? 0);
+        }
         const ta = tooltipTs(a.tooltip);
         const tb = tooltipTs(b.tooltip);
-        const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
-        const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
-        if (sb !== sa) return sb - sa;
+        if (tb !== ta) return tb - ta;
         return (sourceOrder.get(a.slug) ?? 0) - (sourceOrder.get(b.slug) ?? 0);
       });
 
@@ -482,31 +503,60 @@ export async function getLatestDevices(
         instantPool.push(...cachedPhones, ...cachedTablets);
       }
 
-      // Instant pass: reuse cached 24h details + tooltip summaries with zero blocking HTTP calls.
-      let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
-
-      // Cold-start fallback: if fewer than 5 devices or fewer than 5 of the top 10 have exact dates,
-      // run ONE fast parallel Promise.allSettled batch (up to 10 devices, 2.5s timeout each).
-      const topExactDateCount = valid
-        .slice(0, 10)
-        .filter((d) => hasExactReleaseDay(d) || Boolean(d.specs)).length;
-      if (valid.length < 5 || topExactDateCount < 5) {
-        const quickBatch = sortedCandidates.slice(0, 10);
-        const settled = await Promise.allSettled(
-          quickBatch.map((item) => enrichLatestCandidate(item)),
-        );
-        const enrichedQuick = settled
-          .filter((r): r is PromiseFulfilledResult<DeviceDto> => r.status === 'fulfilled')
-          .map((r) => r.value);
-        valid = sortAndFilterLatest(
-          [...enrichedQuick, ...instantPool],
-          type,
-          sourceOrder,
-        );
+      // Enrich uncached homepage items + newest maker items (prioritizing recent tablets like Honor Tablet X10 Note)
+      // in parallel batches of 4 (4s timeout each) so /v1/latest matches GSMArena's real dates without 429 spikes.
+      const homepageMissing = sortedCandidates.filter(
+        (s) =>
+          s.fromHomepageLatest &&
+          !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
+          !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
+      );
+      const makerTabletMissing = sortedCandidates.filter(
+        (s) =>
+          !s.fromHomepageLatest &&
+          s.deviceType === 'tablet' &&
+          !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
+          !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
+      );
+      const makerPhoneMissing = sortedCandidates.filter(
+        (s) =>
+          !s.fromHomepageLatest &&
+          s.deviceType !== 'tablet' &&
+          !cacheService.get<DeviceDto>(`device:${s.slug}`) &&
+          !cacheService.get<DeviceDto>(`latest-detail:${s.slug}`),
+      );
+      const quickBatch = [...homepageMissing, ...makerTabletMissing.slice(0, 4), ...makerPhoneMissing].slice(0, 24);
+      const enrichedQuick: DeviceDto[] = [];
+      if (quickBatch.length > 0) {
+        const batchSize = 4;
+        let rateLimited = false;
+        for (let i = 0; i < quickBatch.length && !rateLimited; i += batchSize) {
+          const batch = quickBatch.slice(i, i + batchSize);
+          const settled = await Promise.allSettled(
+            batch.map((item) => enrichLatestCandidate(item)),
+          );
+          for (const outcome of settled) {
+            if (outcome.status === 'fulfilled') {
+              enrichedQuick.push(outcome.value);
+            } else if (
+              outcome.reason instanceof UpstreamError &&
+              outcome.reason.statusCode === 429
+            ) {
+              rateLimited = true;
+            }
+          }
+        }
       }
 
+      const valid = sortAndFilterLatest(
+        [...enrichedQuick, ...instantPool],
+        type,
+        sourceOrder,
+        homepageLatestSlugs,
+      );
+
       // Enrich remaining missing details in background without blocking this HTTP response.
-      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder);
+      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder, homepageLatestSlugs);
 
       return valid;
     },

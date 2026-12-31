@@ -3,6 +3,7 @@ import {
   BRANDS,
   matchesBrandRule,
   normalizeModelName,
+  resolveBrandOrDynamic,
   resolveSupportedBrand,
   type BrandDefinition,
 } from '../config/brands.js';
@@ -12,11 +13,15 @@ import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
 import { fetchHtml, UpstreamError } from './httpClient.js';
 import {
   BOX_CONTENTS_UNSPECIFIED,
+  extractLinkedNewsArticleCandidate,
   extractReviewPath,
+  extractSameMonthDayFromArticleHtml,
+  hasExactReleaseDay,
   normalizeHighResImageUrl,
   parseBoxContentsFromReviewHtml,
   parseDeviceDetailHtml,
   parseExactReleaseTimestamp,
+  parseTargetMonthYear,
   pickBestSrcsetUrl,
 } from './specParser.js';
 
@@ -61,6 +66,7 @@ function parseDeviceList(
   selector: string,
   hintBrandSlug?: string,
   requiredBrand?: BrandDefinition,
+  options?: { allowDynamicBrand?: boolean; fromHomepageLatest?: boolean },
 ): RawDeviceSummary[] {
   const results: RawDeviceSummary[] = [];
   const seenSlugs = new Set<string>();
@@ -105,7 +111,11 @@ function parseDeviceList(
       return;
     }
 
-    const resolvedBrand = requiredBrand ?? resolveSupportedBrand(effectiveRawName, hintBrandSlug);
+    const resolvedBrand =
+      requiredBrand ??
+      (options?.allowDynamicBrand
+        ? resolveBrandOrDynamic(effectiveRawName, hintBrandSlug)
+        : resolveSupportedBrand(effectiveRawName, hintBrandSlug));
     if (!resolvedBrand) return;
 
     const slug = hrefToSlug(href);
@@ -126,6 +136,7 @@ function parseDeviceList(
       deviceType: detectDeviceType(effectiveRawName, tooltip),
       accentHex: resolvedBrand.accentHex,
       cameraStyle: resolvedBrand.cameraStyle,
+      ...(options?.fromHomepageLatest ? { fromHomepageLatest: true } : {}),
     });
   });
 
@@ -666,12 +677,13 @@ const LATEST_PHONE_MAKER_SLUGS = [
   'honor',
   'oppo',
   'vivo',
+  'realme',
+  'nothing',
 ];
 
 /**
- * Fetches latest announced / released devices filtered strictly to the 38 supported brands.
- * Pulls homepage modules AND recent maker listings (cached 6h SWR) so `?type=tablet`
- * always returns real latest tablets and `?type=all|phone` includes plenty of real releases.
+ * Fetches latest announced / released devices synced directly with GSMArena's homepage
+ * ("Latest devices" and "In stores now") first, followed by top maker listings (including tablets).
  */
 export async function fetchLatestListing(
   type: LatestTypeFilter = 'all',
@@ -698,7 +710,7 @@ export async function fetchLatestListing(
 
   const tasks: Array<Promise<RawDeviceSummary[]>> = [];
 
-  // Homepage "Latest devices" and "In stores now" modules (fast, public, non-Turnstile).
+  // Task 0: Homepage "Latest devices" and "In stores now" modules (always first in order).
   tasks.push(
     (async () => {
       try {
@@ -709,8 +721,14 @@ export async function fetchLatestListing(
         });
         const $home = loadHtml(homeHtml);
         return [
-          ...parseDeviceList($home, '.module-latest a.module-phones-link'),
-          ...parseDeviceList($home, '.module-phones a.module-phones-link'),
+          ...parseDeviceList($home, '.module-latest a.module-phones-link', undefined, undefined, {
+            allowDynamicBrand: true,
+            fromHomepageLatest: true,
+          }),
+          ...parseDeviceList($home, '.module-phones a.module-phones-link', undefined, undefined, {
+            allowDynamicBrand: true,
+            fromHomepageLatest: true,
+          }),
         ];
       } catch {
         return [];
@@ -874,6 +892,40 @@ export async function fetchDeviceBySlug(
       404,
       false,
     );
+  }
+
+  // If neither Status nor Announced provided an exact day, inspect any linked official news article
+  // from the same month and year (never inventing day "01").
+  if (!hasExactReleaseDay(parsed)) {
+    const target = parseTargetMonthYear(parsed);
+    if (target) {
+      let resolvedDay: string | undefined;
+      const newsCandidate = extractLinkedNewsArticleCandidate(html, target.year, target.month);
+      if (newsCandidate.exactDateDDMMYYYY) {
+        resolvedDay = newsCandidate.exactDateDDMMYYYY;
+      } else if (newsCandidate.articlePath && !options?.skipReviewFetch) {
+        try {
+          const articleHtml = await fetchHtml(`${BASE_URL}/${newsCandidate.articlePath}`, {
+            referer: `${BASE_URL}/${sourcePath}`,
+            timeoutMs: 2500,
+            maxRetries: 0,
+          });
+          resolvedDay =
+            extractSameMonthDayFromArticleHtml(articleHtml, target.year, target.month) ?? undefined;
+        } catch {
+          // Non-fatal: keep exact MM/YYYY without fabricating day "01".
+        }
+      }
+      if (resolvedDay) {
+        const [dd, mm, yyyy] = resolvedDay.split('/').map((n) => Number.parseInt(n, 10));
+        parsed.releaseDate = resolvedDay;
+        parsed.released_date = resolvedDay;
+        parsed.release_timestamp_ms = Date.UTC(yyyy, mm - 1, dd);
+        if (parsed.specs) {
+          parsed.specs.summary.released_date = resolvedDay;
+        }
+      }
+    }
   }
 
   // If the spec table didn't list box contents, check the linked GSMArena review unboxing section.

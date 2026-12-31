@@ -504,6 +504,29 @@ function resolveSupportedBrand(rawName, hintBrandSlug) {
   }
   return null;
 }
+function resolveBrandOrDynamic(rawName, hintBrandSlug) {
+  const supported = resolveSupportedBrand(rawName, hintBrandSlug);
+  if (supported) return supported;
+  const cleaned = rawName.trim();
+  if (!cleaned) return null;
+  if (/\b(black\s*shark|hmd)\b/i.test(cleaned)) return null;
+  const firstToken = cleaned.split(/\s+/)[0]?.trim() ?? "";
+  if (!firstToken || firstToken.length < 2) return null;
+  const slug = firstToken.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (!slug || slug === "black-shark" || slug === "hmd") return null;
+  const escaped = firstToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return {
+    slug,
+    name: firstToken,
+    accentHex: "#38BDF8",
+    cameraStyle: 1,
+    countryOrigin: "",
+    defaultCount: 1,
+    gsmarenaPath: "",
+    gsmarenaMakerName: slug,
+    stripPrefixPattern: new RegExp(`^${escaped}\\s+`, "i")
+  };
+}
 function normalizeModelName(rawName, brand) {
   let result = rawName.trim().replace(/\s+/g, " ");
   if (brand.stripPrefixPattern) {
@@ -1460,6 +1483,15 @@ function parseDateComponents(raw) {
   const maxYear = getMaxValidReleaseYear();
   const isValidYr = (yr) => yr >= 1990 && yr <= maxYear;
   const isValidDay = (d) => d >= 1 && d <= 31;
+  const iso = s.match(/\b(199\d|20\d{2})-(\d{2})-(\d{2})(?=$|[\sT/.,;)])/);
+  if (iso) {
+    const year = Number.parseInt(iso[1], 10);
+    const month = Number.parseInt(iso[2], 10) - 1;
+    const day = Number.parseInt(iso[3], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11 && isValidDay(day)) {
+      return { year, month, day, hasMonth: true, hasDay: true };
+    }
+  }
   const dmySlash = s.match(/^(\d{2})\/(\d{2})\/(199\d|20\d{2})$/);
   if (dmySlash) {
     const day = Number.parseInt(dmySlash[1], 10);
@@ -1523,17 +1555,29 @@ function parseDateComponents(raw) {
   }
   return null;
 }
-function extractReleasedClause(statusText) {
+function extractActualReleasedClause(statusText) {
   const s = cleanText(statusText);
   if (!s) return "";
   const relMatch = s.match(/\breleased\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
-  if (relMatch) return cleanText(relMatch[1]);
+  return relMatch ? cleanText(relMatch[1]) : "";
+}
+function extractExpectedReleaseClause(statusText) {
+  const s = cleanText(statusText);
+  if (!s) return "";
   const expMatch = s.match(/\bexp\.\s*release\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
-  if (expMatch) return cleanText(expMatch[1]);
-  return "";
+  return expMatch ? cleanText(expMatch[1]) : "";
+}
+function extractReleasedClause(statusText) {
+  return extractActualReleasedClause(statusText) || extractExpectedReleaseClause(statusText);
 }
 function parseExactReleaseTimestamp(announcedDate, releasedDate = "", statusRaw = "") {
-  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+  const candidates = [
+    extractActualReleasedClause(statusRaw),
+    releasedDate,
+    announcedDate,
+    extractExpectedReleaseClause(statusRaw),
+    statusRaw
+  ];
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && parsed.hasDay) {
@@ -1576,12 +1620,15 @@ function isUpcomingOrUnannounced(device) {
   const statusRaw = (device.specs?.summary?.status_raw ?? "").toLowerCase();
   const announced = (device.announced_date || "").toLowerCase();
   const combined = `${statusRaw} ${announced}`;
-  if (device.status === "rumored" || device.status === "upcoming") return true;
-  if (/coming\s+soon|not\s+announced(\s+yet)?|exp\.\s*release|rumou?red|cancelled|canceled|discontinued/i.test(
-    combined
-  )) {
+  if (device.status === "rumored") return true;
+  if (/not\s+announced(\s+yet)?|rumou?red|cancelled|canceled|discontinued/i.test(combined)) {
     return true;
   }
+  if (hasRealReleaseDate(device) && !/rumou?red|cancelled|canceled/i.test(statusRaw)) {
+    return false;
+  }
+  if (device.status === "upcoming") return true;
+  if (/coming\s+soon|exp\.\s*release/i.test(combined)) return true;
   if (statusRaw && !/available|released/i.test(statusRaw)) {
     return true;
   }
@@ -2036,11 +2083,98 @@ function parseBoxContentsFromReviewHtml(reviewHtml) {
   }
   return items;
 }
+function formatDisplayModelTitle(brandName, modelName) {
+  const cleanBrand = cleanText(brandName);
+  const cleanModel = cleanText(modelName);
+  if (!cleanModel) return cleanBrand;
+  if (!cleanBrand) return cleanModel;
+  const escaped = cleanBrand.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`^${escaped}(?:\\s|$|[-\u2013])`, "i").test(cleanModel)) {
+    return cleanModel;
+  }
+  return `${cleanBrand} ${cleanModel}`;
+}
+function parseTargetMonthYear(device) {
+  const candidates = [
+    extractActualReleasedClause(device.specs?.summary?.status_raw ?? ""),
+    device.released_date ?? device.specs?.summary?.released_date ?? "",
+    device.announced_date || device.specs?.summary?.announced_date || "",
+    device.releaseDate ?? ""
+  ];
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
+      return { year: parsed.year, month: parsed.month };
+    }
+  }
+  return null;
+}
+function extractLinkedNewsArticleCandidate(specHtml, targetYear, targetMonthZeroIdx) {
+  const $ = loadHtml(specHtml);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const candidates = [];
+  $('a[href*="-news-"]').each((_, el) => {
+    const $a = $(el);
+    if ($a.closest(".upost, #all-opinions, .user-thread, header, footer").length > 0) return;
+    const href = cleanText($a.attr("href"));
+    if (!href || !/-news-\d+\.php(?:[?#]|$)/i.test(href)) return;
+    if (/rss-news-reviews|how_we_test|battery_life_test|glossary/i.test(href)) return;
+    const $container = $a.closest(".news-item, li, .related-news, .module-news, div");
+    const inlineText = cleanText($container.text());
+    const text = cleanText($a.text());
+    const combined = `${href} ${text}`;
+    const parsedInline = parseDateComponents(inlineText);
+    if (parsedInline && parsedInline.hasMonth && parsedInline.hasDay && parsedInline.year === targetYear && parsedInline.month === targetMonthZeroIdx) {
+      candidates.push({ href, score: 100, inlineText });
+      return;
+    }
+    let score = 0;
+    if (/\b(announce|announced|launch|launched|official|release|released|unveil|debut|goes?\s+official|arrives?)\b/i.test(combined)) {
+      score += 10;
+    }
+    if ($a.closest(".related-news, #news-list, .module-news").length > 0) {
+      score += 5;
+    }
+    candidates.push({ href: href.replace(/^\/+/, ""), score, inlineText });
+  });
+  if (candidates.length === 0) return {};
+  candidates.sort((a, b) => b.score - a.score);
+  const best = candidates[0];
+  const parsedBestInline = parseDateComponents(best.inlineText);
+  if (parsedBestInline && parsedBestInline.hasMonth && parsedBestInline.hasDay && parsedBestInline.year === targetYear && parsedBestInline.month === targetMonthZeroIdx) {
+    return {
+      exactDateDDMMYYYY: `${pad2(parsedBestInline.day)}/${pad2(parsedBestInline.month + 1)}/${parsedBestInline.year}`
+    };
+  }
+  return { articlePath: best.href };
+}
+function extractSameMonthDayFromArticleHtml(articleHtml, targetYear, targetMonthZeroIdx) {
+  const $ = loadHtml(articleHtml);
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const rawDates = [];
+  const ldDate = articleHtml.match(/"datePublished"\s*:\s*"([^"]+)"/)?.[1];
+  if (ldDate) rawDates.push(ldDate);
+  const metaPub = $('meta[property="article:published_time"]').first().attr("content");
+  if (metaPub) rawDates.push(metaPub);
+  $(".article-info-meta .meta-item-time, span.dtreviewed, .article-info time").each((_, el) => {
+    const $el = $(el);
+    if ($el.closest(".upost, #all-opinions, .user-thread").length > 0) return;
+    const txt = cleanText($el.attr("datetime") || $el.text());
+    if (txt) rawDates.push(txt);
+  });
+  for (const raw of rawDates) {
+    const parsed = parseDateComponents(raw);
+    if (parsed && parsed.hasMonth && parsed.hasDay && parsed.year === targetYear && parsed.month === targetMonthZeroIdx) {
+      return `${pad2(parsed.day)}/${pad2(parsed.month + 1)}/${parsed.year}`;
+    }
+  }
+  return null;
+}
 function parseDeviceDetailHtml(html, slug, options) {
   const $ = loadHtml(html);
   const rawTitle = cleanText($("h1.specs-phone-name-title").first().text());
   if (!rawTitle) return null;
-  const brand = resolveSupportedBrand(rawTitle, options?.hintBrandSlug);
+  const brand = options?.allowDynamicBrand === false ? resolveSupportedBrand(rawTitle, options?.hintBrandSlug) : resolveBrandOrDynamic(rawTitle, options?.hintBrandSlug);
   if (!brand) return null;
   const modelName = normalizeModelName(rawTitle, brand);
   const $photoImg = $(".specs-photo-main img").first();
@@ -2184,8 +2318,9 @@ function parseDeviceDetailHtml(html, slug, options) {
     refreshRateHz,
     releaseYear
   });
+  const displayTitle = formatDisplayModelTitle(brand.name, modelName);
   const summaryOverview = [
-    `${brand.name} ${modelName}`,
+    displayTitle,
     deviceType === "tablet" ? "Tablet" : "Smartphone",
     displaySizeInches > 0 ? `${displaySizeInches}"` : "",
     chipset || "",
@@ -2221,7 +2356,7 @@ function parseDeviceDetailHtml(html, slug, options) {
       features: displayFeatures
     },
     system: {
-      model: `${brand.name} ${modelName}`,
+      model: displayTitle,
       chipset,
       chipset_code: chipsetCode,
       process_nm: processNm,
@@ -2350,7 +2485,13 @@ function parseDeviceDetailHtml(html, slug, options) {
   };
 }
 function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw = "", fallbackYear = 0) {
-  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+  const candidates = [
+    extractActualReleasedClause(statusRaw),
+    releasedDate,
+    announcedDate,
+    extractExpectedReleaseClause(statusRaw),
+    statusRaw
+  ];
   const pad2 = (n) => String(n).padStart(2, "0");
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
@@ -2361,16 +2502,16 @@ function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw =
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return `01/01/${parsed.year}`;
+      return String(parsed.year);
     }
   }
-  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : "";
+  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : "";
 }
 function hasExactReleaseDay(device) {
   return parseExactReleaseTimestamp(
@@ -2592,7 +2733,7 @@ function rememberDevicePath(slug, sourcePath) {
 function getRememberedPath(slug) {
   return slugToPath.get(slug);
 }
-function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
+function parseDeviceList($, selector, hintBrandSlug, requiredBrand, options) {
   const results = [];
   const seenSlugs = /* @__PURE__ */ new Set();
   $(selector).each((_, el) => {
@@ -2619,7 +2760,7 @@ function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
     if (requiredBrand && !matchesBrandRule(requiredBrand, effectiveRawName)) {
       return;
     }
-    const resolvedBrand = requiredBrand ?? resolveSupportedBrand(effectiveRawName, hintBrandSlug);
+    const resolvedBrand = requiredBrand ?? (options?.allowDynamicBrand ? resolveBrandOrDynamic(effectiveRawName, hintBrandSlug) : resolveSupportedBrand(effectiveRawName, hintBrandSlug));
     if (!resolvedBrand) return;
     const slug = hrefToSlug(href);
     if (seenSlugs.has(slug)) return;
@@ -2636,7 +2777,8 @@ function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
       modelName: normalizeModelName(rawName, resolvedBrand),
       deviceType: detectDeviceType(effectiveRawName, tooltip),
       accentHex: resolvedBrand.accentHex,
-      cameraStyle: resolvedBrand.cameraStyle
+      cameraStyle: resolvedBrand.cameraStyle,
+      ...options?.fromHomepageLatest ? { fromHomepageLatest: true } : {}
     });
   });
   return results;
@@ -3021,7 +3163,9 @@ var LATEST_PHONE_MAKER_SLUGS = [
   "xiaomi",
   "honor",
   "oppo",
-  "vivo"
+  "vivo",
+  "realme",
+  "nothing"
 ];
 async function fetchLatestListing(type = "all") {
   const seen = /* @__PURE__ */ new Set();
@@ -3047,8 +3191,14 @@ async function fetchLatestListing(type = "all") {
         });
         const $home = loadHtml2(homeHtml);
         return [
-          ...parseDeviceList($home, ".module-latest a.module-phones-link"),
-          ...parseDeviceList($home, ".module-phones a.module-phones-link")
+          ...parseDeviceList($home, ".module-latest a.module-phones-link", void 0, void 0, {
+            allowDynamicBrand: true,
+            fromHomepageLatest: true
+          }),
+          ...parseDeviceList($home, ".module-phones a.module-phones-link", void 0, void 0, {
+            allowDynamicBrand: true,
+            fromHomepageLatest: true
+          })
         ];
       } catch {
         return [];
@@ -3171,6 +3321,35 @@ async function fetchDeviceBySlug(slug, options) {
       false
     );
   }
+  if (!hasExactReleaseDay(parsed)) {
+    const target = parseTargetMonthYear(parsed);
+    if (target) {
+      let resolvedDay;
+      const newsCandidate = extractLinkedNewsArticleCandidate(html, target.year, target.month);
+      if (newsCandidate.exactDateDDMMYYYY) {
+        resolvedDay = newsCandidate.exactDateDDMMYYYY;
+      } else if (newsCandidate.articlePath && !options?.skipReviewFetch) {
+        try {
+          const articleHtml = await fetchHtml(`${BASE_URL}/${newsCandidate.articlePath}`, {
+            referer: `${BASE_URL}/${sourcePath}`,
+            timeoutMs: 2500,
+            maxRetries: 0
+          });
+          resolvedDay = extractSameMonthDayFromArticleHtml(articleHtml, target.year, target.month) ?? void 0;
+        } catch {
+        }
+      }
+      if (resolvedDay) {
+        const [dd, mm, yyyy] = resolvedDay.split("/").map((n) => Number.parseInt(n, 10));
+        parsed.releaseDate = resolvedDay;
+        parsed.released_date = resolvedDay;
+        parsed.release_timestamp_ms = Date.UTC(yyyy, mm - 1, dd);
+        if (parsed.specs) {
+          parsed.specs.summary.released_date = resolvedDay;
+        }
+      }
+    }
+  }
   if (!options?.skipReviewFetch && parsed.specs && parsed.specs.extras.box_contents_items.length === 0) {
     const reviewPath = extractReviewPath(html);
     if (reviewPath) {
@@ -3198,6 +3377,7 @@ async function fetchDeviceBySlug(slug, options) {
 var PAGE_SIZE = 20;
 var ENRICH_BATCH_CONCURRENCY = 5;
 var ENRICH_DEVICE_TIMEOUT_MS = 2500;
+var LATEST_ENRICH_TIMEOUT_MS = 4e3;
 var enrichmentInFlight = /* @__PURE__ */ new Set();
 function applyRegionalNote(device, countryCode) {
   const note = resolveRegionalNote(countryCode);
@@ -3375,7 +3555,7 @@ async function enrichLatestCandidate(summary) {
   try {
     const detailed = await fetchDeviceBySlug(summary.slug, {
       hintBrandSlug: summary.brandSlug,
-      timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
+      timeoutMs: LATEST_ENRICH_TIMEOUT_MS,
       skipReviewFetch: true,
       maxRetries: 0,
       retryOn429: false
@@ -3387,7 +3567,7 @@ async function enrichLatestCandidate(summary) {
     return withFormattedListingFields(buildSummaryDeviceDto(summary, { isLatest: true }));
   }
 }
-function sortAndFilterLatest(devices, type, sourceOrder) {
+function sortAndFilterLatest(devices, type, sourceOrder, homepageLatestSlugs) {
   const deduped = /* @__PURE__ */ new Map();
   for (const raw of devices) {
     const formatted = withFormattedListingFields(raw);
@@ -3400,30 +3580,34 @@ function sortAndFilterLatest(devices, type, sourceOrder) {
     )) {
       continue;
     }
-    if (!isValidLatestDevice(formatted)) continue;
+    const isFromHomepage = homepageLatestSlugs?.has(formatted.slug) ?? false;
+    if (!isFromHomepage && !isValidLatestDevice(formatted)) continue;
     if (!deduped.has(formatted.slug)) {
       deduped.set(formatted.slug, formatted);
     }
   }
-  const valid = [...deduped.values()].map((device, fallbackIdx) => ({
+  const allEntries = [...deduped.values()].map((device, fallbackIdx) => ({
     device,
     sortDate: releaseDateToSortableInt(device),
+    isFromHomepage: homepageLatestSlugs?.has(device.slug) ?? false,
     sourceIdx: sourceOrder?.get(device.slug) ?? Number.MAX_SAFE_INTEGER - 1e4 + fallbackIdx
   }));
-  valid.sort((a, b) => {
+  const dated = allEntries.filter((entry) => entry.sortDate > 0).sort((a, b) => {
     if (b.sortDate !== a.sortDate) {
       return b.sortDate - a.sortDate;
     }
     return a.sourceIdx - b.sourceIdx;
   });
-  return valid.slice(0, 20).map((entry) => entry.device);
+  const undatedHomepage = allEntries.filter((entry) => entry.sortDate === 0 && entry.isFromHomepage).sort((a, b) => a.sourceIdx - b.sourceIdx);
+  const datedLimit = Math.max(0, 24 - undatedHomepage.length);
+  return [...dated.slice(0, datedLimit), ...undatedHomepage].map((entry) => entry.device);
 }
-function scheduleLatestEnrichment(type, candidates, sourceOrder) {
+function scheduleLatestEnrichment(type, candidates, sourceOrder, homepageLatestSlugs) {
   const taskKey = `enrich:latest:${type}`;
   if (enrichmentInFlight.has(taskKey)) return;
   const missing = candidates.filter(
     (s) => !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
-  ).slice(0, 20);
+  ).slice(0, 24);
   if (missing.length === 0) return;
   enrichmentInFlight.add(taskKey);
   void (async () => {
@@ -3455,7 +3639,8 @@ function scheduleLatestEnrichment(type, candidates, sourceOrder) {
       const refreshed = sortAndFilterLatest(
         mapSummariesInstant(candidates, { isLatest: true }),
         type,
-        sourceOrder
+        sourceOrder,
+        homepageLatestSlugs
       );
       if (refreshed.length > 0) {
         cacheService.set(`latest:${type}`, refreshed, TTL_LIST_SECONDS);
@@ -3477,9 +3662,13 @@ async function getLatestDevices(countryCode, type = "all") {
         (s) => (type === "all" || s.deviceType === type) && !isExcludedDevice(s.rawName, s.sourcePath, s.tooltip)
       );
       const sourceOrder = /* @__PURE__ */ new Map();
+      const homepageLatestSlugs = /* @__PURE__ */ new Set();
       filteredRaw.forEach((item, index) => {
         if (!sourceOrder.has(item.slug)) {
           sourceOrder.set(item.slug, index);
+        }
+        if (item.fromHomepageLatest) {
+          homepageLatestSlugs.add(item.slug);
         }
       });
       const tooltipTs = (tooltip) => {
@@ -3492,11 +3681,15 @@ async function getLatestDevices(countryCode, type = "all") {
         ).timestampMs;
       };
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
+        const ha = a.fromHomepageLatest ? 1 : 0;
+        const hb = b.fromHomepageLatest ? 1 : 0;
+        if (hb !== ha) return hb - ha;
+        if (ha === 1 && hb === 1) {
+          return (sourceOrder.get(a.slug) ?? 0) - (sourceOrder.get(b.slug) ?? 0);
+        }
         const ta = tooltipTs(a.tooltip);
         const tb = tooltipTs(b.tooltip);
-        const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
-        const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
-        if (sb !== sa) return sb - sa;
+        if (tb !== ta) return tb - ta;
         return (sourceOrder.get(a.slug) ?? 0) - (sourceOrder.get(b.slug) ?? 0);
       });
       const instantPool = mapSummariesInstant(sortedCandidates, { isLatest: true });
@@ -3505,21 +3698,41 @@ async function getLatestDevices(countryCode, type = "all") {
         const cachedTablets = cacheService.get("latest:tablet")?.value ?? [];
         instantPool.push(...cachedPhones, ...cachedTablets);
       }
-      let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
-      const topExactDateCount = valid.slice(0, 10).filter((d) => hasExactReleaseDay(d) || Boolean(d.specs)).length;
-      if (valid.length < 5 || topExactDateCount < 5) {
-        const quickBatch = sortedCandidates.slice(0, 10);
-        const settled = await Promise.allSettled(
-          quickBatch.map((item) => enrichLatestCandidate(item))
-        );
-        const enrichedQuick = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
-        valid = sortAndFilterLatest(
-          [...enrichedQuick, ...instantPool],
-          type,
-          sourceOrder
-        );
+      const homepageMissing = sortedCandidates.filter(
+        (s) => s.fromHomepageLatest && !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
+      );
+      const makerTabletMissing = sortedCandidates.filter(
+        (s) => !s.fromHomepageLatest && s.deviceType === "tablet" && !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
+      );
+      const makerPhoneMissing = sortedCandidates.filter(
+        (s) => !s.fromHomepageLatest && s.deviceType !== "tablet" && !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
+      );
+      const quickBatch = [...homepageMissing, ...makerTabletMissing.slice(0, 4), ...makerPhoneMissing].slice(0, 24);
+      const enrichedQuick = [];
+      if (quickBatch.length > 0) {
+        const batchSize = 4;
+        let rateLimited = false;
+        for (let i = 0; i < quickBatch.length && !rateLimited; i += batchSize) {
+          const batch = quickBatch.slice(i, i + batchSize);
+          const settled = await Promise.allSettled(
+            batch.map((item) => enrichLatestCandidate(item))
+          );
+          for (const outcome of settled) {
+            if (outcome.status === "fulfilled") {
+              enrichedQuick.push(outcome.value);
+            } else if (outcome.reason instanceof UpstreamError && outcome.reason.statusCode === 429) {
+              rateLimited = true;
+            }
+          }
+        }
       }
-      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder);
+      const valid = sortAndFilterLatest(
+        [...enrichedQuick, ...instantPool],
+        type,
+        sourceOrder,
+        homepageLatestSlugs
+      );
+      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder, homepageLatestSlugs);
       return valid;
     },
     { shouldCache: (items) => items.length > 0, swr: true }

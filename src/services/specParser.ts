@@ -1,6 +1,7 @@
 import { load as loadHtml } from 'cheerio/slim';
 import {
   normalizeModelName,
+  resolveBrandOrDynamic,
   resolveSupportedBrand,
   type BrandDefinition,
 } from '../config/brands.js';
@@ -136,6 +137,17 @@ function parseDateComponents(raw: string): ParsedDateComponents | null {
   const isValidYr = (yr: number) => yr >= 1990 && yr <= maxYear;
   const isValidDay = (d: number) => d >= 1 && d <= 31;
 
+  // 0. ISO date format YYYY-MM-DD (e.g. article "datePublished": "2026-12-30T...")
+  const iso = s.match(/\b(199\d|20\d{2})-(\d{2})-(\d{2})(?=$|[\sT/.,;)])/);
+  if (iso) {
+    const year = Number.parseInt(iso[1], 10);
+    const month = Number.parseInt(iso[2], 10) - 1;
+    const day = Number.parseInt(iso[3], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11 && isValidDay(day)) {
+      return { year, month, day, hasMonth: true, hasDay: true };
+    }
+  }
+
   // 1. Already formatted DD/MM/YYYY
   const dmySlash = s.match(/^(\d{2})\/(\d{2})\/(199\d|20\d{2})$/);
   if (dmySlash) {
@@ -216,14 +228,22 @@ function parseDateComponents(raw: string): ParsedDateComponents | null {
   return null;
 }
 
-export function extractReleasedClause(statusText: string): string {
+export function extractActualReleasedClause(statusText: string): string {
   const s = cleanText(statusText);
   if (!s) return '';
   const relMatch = s.match(/\breleased\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
-  if (relMatch) return cleanText(relMatch[1]);
+  return relMatch ? cleanText(relMatch[1]) : '';
+}
+
+export function extractExpectedReleaseClause(statusText: string): string {
+  const s = cleanText(statusText);
+  if (!s) return '';
   const expMatch = s.match(/\bexp\.\s*release\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
-  if (expMatch) return cleanText(expMatch[1]);
-  return '';
+  return expMatch ? cleanText(expMatch[1]) : '';
+}
+
+export function extractReleasedClause(statusText: string): string {
+  return extractActualReleasedClause(statusText) || extractExpectedReleaseClause(statusText);
 }
 
 export function parseExactReleaseTimestamp(
@@ -231,7 +251,13 @@ export function parseExactReleaseTimestamp(
   releasedDate = '',
   statusRaw = '',
 ): { timestampMs: number; hasMonth: boolean; hasDay: boolean } {
-  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+  const candidates = [
+    extractActualReleasedClause(statusRaw),
+    releasedDate,
+    announcedDate,
+    extractExpectedReleaseClause(statusRaw),
+    statusRaw,
+  ];
 
   // Pass 1: exact day/month/year (prioritizing Released over Announced)
   for (const c of candidates) {
@@ -283,15 +309,16 @@ export function isUpcomingOrUnannounced(device: DeviceDto): boolean {
   const statusRaw = (device.specs?.summary?.status_raw ?? '').toLowerCase();
   const announced = (device.announced_date || '').toLowerCase();
   const combined = `${statusRaw} ${announced}`;
-  if (device.status === 'rumored' || device.status === 'upcoming') return true;
-  if (
-    /coming\s+soon|not\s+announced(\s+yet)?|exp\.\s*release|rumou?red|cancelled|canceled|discontinued/i.test(
-      combined,
-    )
-  ) {
+  if (device.status === 'rumored') return true;
+  if (/not\s+announced(\s+yet)?|rumou?red|cancelled|canceled|discontinued/i.test(combined)) {
     return true;
   }
-  // If raw status explicitly exists, require it to say available/released or contain a month
+  // Allow officially announced devices with a real month/day even if status says "Coming soon. Exp. release ..."
+  if (hasRealReleaseDate(device) && !/rumou?red|cancelled|canceled/i.test(statusRaw)) {
+    return false;
+  }
+  if (device.status === 'upcoming') return true;
+  if (/coming\s+soon|exp\.\s*release/i.test(combined)) return true;
   if (statusRaw && !/available|released/i.test(statusRaw)) {
     return true;
   }
@@ -903,6 +930,152 @@ export function parseBoxContentsFromReviewHtml(reviewHtml: string): string[] {
 }
 
 /**
+ * Builds a clean model display title avoiding brand duplication
+ * (e.g. brand="Redmi", model="Redmi Note 18 Pro (China)" -> "Redmi Note 18 Pro (China)").
+ */
+export function formatDisplayModelTitle(brandName: string, modelName: string): string {
+  const cleanBrand = cleanText(brandName);
+  const cleanModel = cleanText(modelName);
+  if (!cleanModel) return cleanBrand;
+  if (!cleanBrand) return cleanModel;
+  const escaped = cleanBrand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`^${escaped}(?:\\s|$|[-–])`, 'i').test(cleanModel)) {
+    return cleanModel;
+  }
+  return `${cleanBrand} ${cleanModel}`;
+}
+
+/**
+ * Extracts the target year and 0-indexed month of a device when only month/year is known.
+ */
+export function parseTargetMonthYear(device: DeviceDto): { year: number; month: number } | null {
+  const candidates = [
+    extractActualReleasedClause(device.specs?.summary?.status_raw ?? ''),
+    device.released_date ?? device.specs?.summary?.released_date ?? '',
+    device.announced_date || device.specs?.summary?.announced_date || '',
+    device.releaseDate ?? '',
+  ];
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
+      return { year: parsed.year, month: parsed.month };
+    }
+  }
+  return null;
+}
+
+/**
+ * Finds a linked official GSMArena news article on the device spec page to resolve
+ * the real announcement/release day when Status and Announced omit the day.
+ * Strictly ignores user comments (.upost, #all-opinions, .user-thread), RSS, and generic test guides.
+ */
+export function extractLinkedNewsArticleCandidate(
+  specHtml: string,
+  targetYear: number,
+  targetMonthZeroIdx: number,
+): { exactDateDDMMYYYY?: string; articlePath?: string } {
+  const $ = loadHtml(specHtml);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const candidates: Array<{ href: string; score: number; inlineText: string }> = [];
+
+  $('a[href*="-news-"]').each((_, el) => {
+    const $a = $(el);
+    if ($a.closest('.upost, #all-opinions, .user-thread, header, footer').length > 0) return;
+    const href = cleanText($a.attr('href'));
+    if (!href || !/-news-\d+\.php(?:[?#]|$)/i.test(href)) return;
+    if (/rss-news-reviews|how_we_test|battery_life_test|glossary/i.test(href)) return;
+
+    const $container = $a.closest('.news-item, li, .related-news, .module-news, div');
+    const inlineText = cleanText($container.text());
+    const text = cleanText($a.text());
+    const combined = `${href} ${text}`;
+
+    // Check if an exact same-month/year date is already rendered alongside this news link
+    const parsedInline = parseDateComponents(inlineText);
+    if (
+      parsedInline &&
+      parsedInline.hasMonth &&
+      parsedInline.hasDay &&
+      parsedInline.year === targetYear &&
+      parsedInline.month === targetMonthZeroIdx
+    ) {
+      candidates.push({ href, score: 100, inlineText });
+      return;
+    }
+
+    let score = 0;
+    if (/\b(announce|announced|launch|launched|official|release|released|unveil|debut|goes?\s+official|arrives?)\b/i.test(combined)) {
+      score += 10;
+    }
+    if ($a.closest('.related-news, #news-list, .module-news').length > 0) {
+      score += 5;
+    }
+    candidates.push({ href: href.replace(/^\/+/, ''), score, inlineText });
+  });
+
+  if (candidates.length === 0) return {};
+  candidates.sort((a, b) => b.score - a.score);
+
+  const best = candidates[0];
+  const parsedBestInline = parseDateComponents(best.inlineText);
+  if (
+    parsedBestInline &&
+    parsedBestInline.hasMonth &&
+    parsedBestInline.hasDay &&
+    parsedBestInline.year === targetYear &&
+    parsedBestInline.month === targetMonthZeroIdx
+  ) {
+    return {
+      exactDateDDMMYYYY: `${pad2(parsedBestInline.day)}/${pad2(parsedBestInline.month + 1)}/${parsedBestInline.year}`,
+    };
+  }
+
+  return { articlePath: best.href };
+}
+
+/**
+ * Extracts the exact publication day from a GSMArena news article HTML if it matches
+ * the requested year and 0-indexed month (ignoring user comment timestamps).
+ */
+export function extractSameMonthDayFromArticleHtml(
+  articleHtml: string,
+  targetYear: number,
+  targetMonthZeroIdx: number,
+): string | null {
+  const $ = loadHtml(articleHtml);
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const rawDates: string[] = [];
+
+  const ldDate = articleHtml.match(/"datePublished"\s*:\s*"([^"]+)"/)?.[1];
+  if (ldDate) rawDates.push(ldDate);
+
+  const metaPub = $('meta[property="article:published_time"]').first().attr('content');
+  if (metaPub) rawDates.push(metaPub);
+
+  $('.article-info-meta .meta-item-time, span.dtreviewed, .article-info time').each((_, el) => {
+    const $el = $(el);
+    if ($el.closest('.upost, #all-opinions, .user-thread').length > 0) return;
+    const txt = cleanText($el.attr('datetime') || $el.text());
+    if (txt) rawDates.push(txt);
+  });
+
+  for (const raw of rawDates) {
+    const parsed = parseDateComponents(raw);
+    if (
+      parsed &&
+      parsed.hasMonth &&
+      parsed.hasDay &&
+      parsed.year === targetYear &&
+      parsed.month === targetMonthZeroIdx
+    ) {
+      return `${pad2(parsed.day)}/${pad2(parsed.month + 1)}/${parsed.year}`;
+    }
+  }
+
+  return null;
+}
+
+/**
  * Parses a full GSMArena device page HTML into the 58-field DeviceDto + deviceType + granular `specs`.
  */
 export function parseDeviceDetailHtml(
@@ -913,13 +1086,17 @@ export function parseDeviceDetailHtml(
     deviceType?: DeviceTypeKey;
     regionalVariantNote?: string;
     isLatest?: boolean;
+    allowDynamicBrand?: boolean;
   },
 ): DeviceDto | null {
   const $ = loadHtml(html);
   const rawTitle = cleanText($('h1.specs-phone-name-title').first().text());
   if (!rawTitle) return null;
 
-  const brand: BrandDefinition | null = resolveSupportedBrand(rawTitle, options?.hintBrandSlug);
+  const brand: BrandDefinition | null =
+    options?.allowDynamicBrand === false
+      ? resolveSupportedBrand(rawTitle, options?.hintBrandSlug)
+      : resolveBrandOrDynamic(rawTitle, options?.hintBrandSlug);
   if (!brand) return null;
 
   const modelName = normalizeModelName(rawTitle, brand);
@@ -1103,8 +1280,10 @@ export function parseDeviceDetailHtml(
     releaseYear,
   });
 
+  const displayTitle = formatDisplayModelTitle(brand.name, modelName);
+
   const summaryOverview = [
-    `${brand.name} ${modelName}`,
+    displayTitle,
     deviceType === 'tablet' ? 'Tablet' : 'Smartphone',
     displaySizeInches > 0 ? `${displaySizeInches}"` : '',
     chipset || '',
@@ -1143,7 +1322,7 @@ export function parseDeviceDetailHtml(
       features: displayFeatures,
     },
     system: {
-      model: `${brand.name} ${modelName}`,
+      model: displayTitle,
       chipset,
       chipset_code: chipsetCode,
       process_nm: processNm,
@@ -1274,10 +1453,10 @@ export function parseDeviceDetailHtml(
 }
 
 /**
- * Formats a release date strictly as DD/MM/YYYY for all devices:
- * - Exact day/month/year (prioritizing "Released" over "Announced") keeps real day (e.g. "25/12/2026").
- * - Month + year only completes the day with "01" (e.g. "2026, December" -> "01/12/2026").
- * - Year only completes day/month with "01/01" (e.g. "2025" -> "01/01/2025").
+ * Formats a release date strictly preserving real precision from GSMArena:
+ * - Exact day/month/year (Released -> Announced -> Exp. release) -> "DD/MM/YYYY" (e.g. "22/12/2026").
+ * - Month + year only -> "MM/YYYY" (e.g. "12/2026") — NEVER fabricates day "01".
+ * - Year only (within [2000, currentYear]) -> "YYYY" — NEVER fabricates "01/01/YYYY".
  */
 export function formatReleaseDateDDMMYYYY(
   announcedDate: string,
@@ -1285,10 +1464,16 @@ export function formatReleaseDateDDMMYYYY(
   statusRaw = '',
   fallbackYear = 0,
 ): string {
-  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+  const candidates = [
+    extractActualReleasedClause(statusRaw),
+    releasedDate,
+    announcedDate,
+    extractExpectedReleaseClause(statusRaw),
+    statusRaw,
+  ];
   const pad2 = (n: number) => String(n).padStart(2, '0');
 
-  // Pass 1: exact day/month/year (prioritizing Released over Announced)
+  // Pass 1: exact day/month/year (prioritizing actual Released over Announced over Exp. release)
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && parsed.hasDay && isValidReleaseYear(parsed.year)) {
@@ -1296,23 +1481,23 @@ export function formatReleaseDateDDMMYYYY(
     }
   }
 
-  // Pass 2: month/year only -> 01/MM/YYYY
+  // Pass 2: month/year only -> MM/YYYY (NEVER invent day "01")
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
 
-  // Pass 3: year only (strictly within [2000, currentYear]) -> 01/01/YYYY
+  // Pass 3: year only (strictly within [2000, currentYear])
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return `01/01/${parsed.year}`;
+      return String(parsed.year);
     }
   }
 
-  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : '';
+  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : '';
 }
 
 /**
