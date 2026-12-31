@@ -1072,6 +1072,11 @@ export function parseDeviceDetailHtml(
     boxContentsItems.length > 0
       ? boxContentsItems.join(', ')
       : rawBoxContents || BOX_CONTENTS_UNSPECIFIED;
+  const normalizedBoxContentsArray = normalizeBoxContentsArray(
+    undefined,
+    boxContentsItems,
+    boxContents,
+  );
 
   const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(
     announcedDate,
@@ -1209,6 +1214,8 @@ export function parseDeviceDetailHtml(
     announced_date: announcedDate,
     released_date: releasedDate,
     release_timestamp_ms: releaseTimestampMs,
+    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, releasedDate, statusText, releaseYear),
+    boxContents: normalizedBoxContentsArray,
     status,
     is_latest: isLatest,
     image_url: imageUrl,
@@ -1267,9 +1274,10 @@ export function parseDeviceDetailHtml(
 }
 
 /**
- * Formats a release date strictly as DD/MM/YYYY when a real day is known
- * (prioritizing "Released" over "Announced"), MM/YYYY when only month+year
- * are known, or "YYYY" when only the year is available — never inventing day "01".
+ * Formats a release date strictly as DD/MM/YYYY for all devices:
+ * - Exact day/month/year (prioritizing "Released" over "Announced") keeps real day (e.g. "25/12/2026").
+ * - Month + year only completes the day with "01" (e.g. "2026, December" -> "01/12/2026").
+ * - Year only completes day/month with "01/01" (e.g. "2025" -> "01/01/2025").
  */
 export function formatReleaseDateDDMMYYYY(
   announcedDate: string,
@@ -1288,23 +1296,74 @@ export function formatReleaseDateDDMMYYYY(
     }
   }
 
-  // Pass 2: month/year only — do NOT invent day "01"
+  // Pass 2: month/year only -> 01/MM/YYYY
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
 
-  // Pass 3: year only (strictly within [2000, currentYear])
+  // Pass 3: year only (strictly within [2000, currentYear]) -> 01/01/YYYY
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return String(parsed.year);
+      return `01/01/${parsed.year}`;
     }
   }
 
-  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : '';
+  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : '';
+}
+
+/**
+ * Returns true only when the device actually carries a real day in its release/announcement metadata
+ * (distinguishing e.g. "25/12/2026" from a padded "01/12/2026" summary).
+ */
+export function hasExactReleaseDay(device: DeviceDto): boolean {
+  return parseExactReleaseTimestamp(
+    device.announced_date || device.specs?.summary?.announced_date || '',
+    device.released_date ?? device.specs?.summary?.released_date ?? '',
+    device.specs?.summary?.status_raw ?? '',
+  ).hasDay;
+}
+
+/**
+ * Returns a clean, deduplicated array of box contents items, falling back to
+ * [BOX_CONTENTS_UNSPECIFIED] when not specified by the manufacturer.
+ */
+export function normalizeBoxContentsArray(
+  topLevel?: string[],
+  specItems?: string[],
+  specText?: string,
+): string[] {
+  const fromList = (list?: string[]): string[] => {
+    if (!Array.isArray(list)) return [];
+    const out: string[] = [];
+    for (const entry of list) {
+      const cleaned = cleanText(entry);
+      if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+    }
+    return out;
+  };
+
+  const primary = fromList(specItems);
+  if (primary.length > 0) return primary;
+
+  const secondary = fromList(topLevel);
+  if (secondary.length > 0) return secondary;
+
+  const rawText = cleanText(specText);
+  if (rawText && rawText.toLowerCase() !== BOX_CONTENTS_UNSPECIFIED.toLowerCase()) {
+    const parsedItems = normalizeBoxItemsFromText(rawText);
+    if (parsedItems.length > 0) return parsedItems;
+    const split = rawText
+      .split(/,|;/)
+      .map((s) => cleanText(s))
+      .filter((s) => s.length >= 2);
+    if (split.length > 0) return [...new Set(split)];
+  }
+
+  return [BOX_CONTENTS_UNSPECIFIED];
 }
 
 export function formatDisplaySizeLabel(displaySizeInches: number): string {
@@ -1374,14 +1433,23 @@ export function releaseDateToSortableInt(device: DeviceDto): number {
 export function withFormattedListingFields(device: DeviceDto): DeviceDto {
   const displaySize = device.displaySize || formatDisplaySizeLabel(device.display_size_inches);
   const battery = device.battery || formatBatteryLabel(device.battery_mah);
-  const releaseDate =
+  const rawRelease =
     formatReleaseDateDDMMYYYY(
       device.announced_date || device.specs?.summary?.announced_date || '',
       device.released_date ?? device.specs?.summary?.released_date ?? '',
       device.specs?.summary?.status_raw ?? '',
       device.release_year,
-    ) || device.releaseDate || '';
+    ) ||
+    formatReleaseDateDDMMYYYY(device.releaseDate || '', '', '', device.release_year) ||
+    '';
   const hdImage = normalizeHighResImageUrl(device.image_url ?? device.imageUrl);
+  const boxContents = device.specs
+    ? normalizeBoxContentsArray(
+        device.boxContents,
+        device.specs.extras.box_contents_items,
+        device.specs.extras.box_contents,
+      )
+    : device.boxContents;
 
   return {
     ...device,
@@ -1389,7 +1457,8 @@ export function withFormattedListingFields(device: DeviceDto): DeviceDto {
     imageUrl: hdImage,
     displaySize,
     battery,
-    releaseDate,
+    releaseDate: rawRelease,
+    ...(boxContents !== undefined ? { boxContents } : {}),
   };
 }
 

@@ -11,6 +11,7 @@ import type { DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
 import { fetchHtml, UpstreamError } from './httpClient.js';
 import {
+  BOX_CONTENTS_UNSPECIFIED,
   extractReviewPath,
   normalizeHighResImageUrl,
   parseBoxContentsFromReviewHtml,
@@ -893,12 +894,17 @@ export async function fetchDeviceBySlug(
         if (boxItems.length > 0) {
           parsed.specs.extras.box_contents_items = boxItems;
           parsed.specs.extras.box_contents = boxItems.join(', ');
+          parsed.boxContents = boxItems;
         }
       } catch {
         // Non-fatal: keep "Not specified by manufacturer" fallback.
       }
     }
   }
+
+  parsed.boxContents = parsed.specs?.extras.box_contents_items.length
+    ? parsed.specs.extras.box_contents_items
+    : [BOX_CONTENTS_UNSPECIFIED];
 
   return parsed;
 }

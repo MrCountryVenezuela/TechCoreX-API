@@ -21,6 +21,7 @@ import {
 import { UpstreamError } from './httpClient.js';
 import {
   buildSummaryDeviceDto,
+  hasExactReleaseDay,
   isCancelledUnannouncedPrototype,
   isValidLatestDevice,
   isValidReleaseYear,
@@ -205,12 +206,11 @@ export async function getDevicesByBrand(
   };
 }
 
-const EXACT_DATE_RE = /^\d{2}\/\d{2}\/\d{4}$/;
-
 function needsListingEnrichment(device: DeviceDto): boolean {
+  if (device.specs) return false;
   const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
   const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
-  const hasFullDate = Boolean(device.releaseDate && EXACT_DATE_RE.test(device.releaseDate));
+  const hasFullDate = hasExactReleaseDay(device);
   return !hasDisplay || !hasBattery || !hasFullDate;
 }
 
@@ -489,7 +489,7 @@ export async function getLatestDevices(
       // run ONE fast parallel Promise.allSettled batch (up to 10 devices, 2.5s timeout each).
       const topExactDateCount = valid
         .slice(0, 10)
-        .filter((d) => Boolean(d.releaseDate && EXACT_DATE_RE.test(d.releaseDate))).length;
+        .filter((d) => hasExactReleaseDay(d) || Boolean(d.specs)).length;
       if (valid.length < 5 || topExactDateCount < 5) {
         const quickBatch = sortedCandidates.slice(0, 10);
         const settled = await Promise.allSettled(

@@ -2163,6 +2163,11 @@ function parseDeviceDetailHtml(html, slug, options) {
   );
   const boxContentsItems = normalizeBoxItemsFromText(rawBoxContents);
   const boxContents = boxContentsItems.length > 0 ? boxContentsItems.join(", ") : rawBoxContents || BOX_CONTENTS_UNSPECIFIED;
+  const normalizedBoxContentsArray = normalizeBoxContentsArray(
+    void 0,
+    boxContentsItems,
+    boxContents
+  );
   const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(
     announcedDate,
     releasedDate,
@@ -2286,6 +2291,8 @@ function parseDeviceDetailHtml(html, slug, options) {
     announced_date: announcedDate,
     released_date: releasedDate,
     release_timestamp_ms: releaseTimestampMs,
+    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, releasedDate, statusText, releaseYear),
+    boxContents: normalizedBoxContentsArray,
     status,
     is_latest: isLatest,
     image_url: imageUrl,
@@ -2354,16 +2361,46 @@ function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw =
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return String(parsed.year);
+      return `01/01/${parsed.year}`;
     }
   }
-  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : "";
+  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : "";
+}
+function hasExactReleaseDay(device) {
+  return parseExactReleaseTimestamp(
+    device.announced_date || device.specs?.summary?.announced_date || "",
+    device.released_date ?? device.specs?.summary?.released_date ?? "",
+    device.specs?.summary?.status_raw ?? ""
+  ).hasDay;
+}
+function normalizeBoxContentsArray(topLevel, specItems, specText) {
+  const fromList = (list) => {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const entry of list) {
+      const cleaned = cleanText(entry);
+      if (cleaned && !out.includes(cleaned)) out.push(cleaned);
+    }
+    return out;
+  };
+  const primary = fromList(specItems);
+  if (primary.length > 0) return primary;
+  const secondary = fromList(topLevel);
+  if (secondary.length > 0) return secondary;
+  const rawText = cleanText(specText);
+  if (rawText && rawText.toLowerCase() !== BOX_CONTENTS_UNSPECIFIED.toLowerCase()) {
+    const parsedItems = normalizeBoxItemsFromText(rawText);
+    if (parsedItems.length > 0) return parsedItems;
+    const split = rawText.split(/,|;/).map((s) => cleanText(s)).filter((s) => s.length >= 2);
+    if (split.length > 0) return [...new Set(split)];
+  }
+  return [BOX_CONTENTS_UNSPECIFIED];
 }
 function formatDisplaySizeLabel(displaySizeInches) {
   if (!Number.isFinite(displaySizeInches) || displaySizeInches <= 0) return "";
@@ -2412,20 +2449,26 @@ function releaseDateToSortableInt(device) {
 function withFormattedListingFields(device) {
   const displaySize = device.displaySize || formatDisplaySizeLabel(device.display_size_inches);
   const battery = device.battery || formatBatteryLabel(device.battery_mah);
-  const releaseDate = formatReleaseDateDDMMYYYY(
+  const rawRelease = formatReleaseDateDDMMYYYY(
     device.announced_date || device.specs?.summary?.announced_date || "",
     device.released_date ?? device.specs?.summary?.released_date ?? "",
     device.specs?.summary?.status_raw ?? "",
     device.release_year
-  ) || device.releaseDate || "";
+  ) || formatReleaseDateDDMMYYYY(device.releaseDate || "", "", "", device.release_year) || "";
   const hdImage = normalizeHighResImageUrl(device.image_url ?? device.imageUrl);
+  const boxContents = device.specs ? normalizeBoxContentsArray(
+    device.boxContents,
+    device.specs.extras.box_contents_items,
+    device.specs.extras.box_contents
+  ) : device.boxContents;
   return {
     ...device,
     image_url: hdImage,
     imageUrl: hdImage,
     displaySize,
     battery,
-    releaseDate
+    releaseDate: rawRelease,
+    ...boxContents !== void 0 ? { boxContents } : {}
   };
 }
 function isCancelledUnannouncedPrototype(device) {
@@ -3141,11 +3184,13 @@ async function fetchDeviceBySlug(slug, options) {
         if (boxItems.length > 0) {
           parsed.specs.extras.box_contents_items = boxItems;
           parsed.specs.extras.box_contents = boxItems.join(", ");
+          parsed.boxContents = boxItems;
         }
       } catch {
       }
     }
   }
+  parsed.boxContents = parsed.specs?.extras.box_contents_items.length ? parsed.specs.extras.box_contents_items : [BOX_CONTENTS_UNSPECIFIED];
   return parsed;
 }
 
@@ -3252,11 +3297,11 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
     }
   };
 }
-var EXACT_DATE_RE = /^\d{2}\/\d{2}\/\d{4}$/;
 function needsListingEnrichment(device) {
+  if (device.specs) return false;
   const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
   const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
-  const hasFullDate = Boolean(device.releaseDate && EXACT_DATE_RE.test(device.releaseDate));
+  const hasFullDate = hasExactReleaseDay(device);
   return !hasDisplay || !hasBattery || !hasFullDate;
 }
 function scheduleBrandEnrichment(brandSlug, page, snapshotItems) {
@@ -3461,7 +3506,7 @@ async function getLatestDevices(countryCode, type = "all") {
         instantPool.push(...cachedPhones, ...cachedTablets);
       }
       let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
-      const topExactDateCount = valid.slice(0, 10).filter((d) => Boolean(d.releaseDate && EXACT_DATE_RE.test(d.releaseDate))).length;
+      const topExactDateCount = valid.slice(0, 10).filter((d) => hasExactReleaseDay(d) || Boolean(d.specs)).length;
       if (valid.length < 5 || topExactDateCount < 5) {
         const quickBatch = sortedCandidates.slice(0, 10);
         const settled = await Promise.allSettled(

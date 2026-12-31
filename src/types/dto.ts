@@ -145,6 +145,7 @@ export interface DeviceDto {
   displaySize?: string;
   battery?: string;
   releaseDate?: string;
+  boxContents?: string[];
   status: DeviceStatusKey;
   is_latest: boolean;
   image_url: string | null;
