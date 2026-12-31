@@ -257,12 +257,31 @@ function extractTimestampFromTooltip(tooltip: string): number {
   ).timestampMs;
 }
 
-function buildPageUrl(basePath: string, page: number, pageTemplate?: string): string {
+function buildPageUrl(
+  basePath: string,
+  page: number,
+  pageTemplate?: string,
+  pageUrls?: Record<number, string>,
+): string {
   const cleanBase = basePath.trim().replace(/^\/+/, '');
   if (page <= 1) return `${BASE_URL}/${cleanBase}`;
-  if (pageTemplate && /-p\d+\.php(?:[?#]|$)/i.test(pageTemplate)) {
-    return `${BASE_URL}/${pageTemplate.replace(/^\/+/, '').replace(/-p\d+(\.php(?:[?#]|$))/i, `-p${page}$1`)}`;
+
+  const exactHref = pageUrls?.[page];
+  if (exactHref) {
+    const cleanExact = exactHref.trim().replace(/^\/+/, '');
+    return cleanExact.startsWith('http://') || cleanExact.startsWith('https://')
+      ? cleanExact
+      : `${BASE_URL}/${cleanExact}`;
   }
+
+  if (pageTemplate && /-p\d+\.php(?:[?#]|$)/i.test(pageTemplate)) {
+    const cleanTemplate = pageTemplate.trim().replace(/^\/+/, '');
+    const substituted = cleanTemplate.replace(/-p\d+(\.php(?:[?#]|$))/i, `-p${page}$1`);
+    return substituted.startsWith('http://') || substituted.startsWith('https://')
+      ? substituted
+      : `${BASE_URL}/${substituted}`;
+  }
+
   const match = cleanBase.match(/^([a-z0-9_-]+)-phones-(\d+)r?\.php$/i);
   if (match) {
     return `${BASE_URL}/${match[1]}-phones-f-${match[2]}-0-p${page}.php`;
@@ -282,29 +301,51 @@ export function parsePaginationMeta(
   totalPages: number;
   hasNextPage: boolean;
   pageTemplate?: string;
+  pageUrls: Record<number, string>;
 } {
   let maxPage = currentPage;
   let pageTemplate: string | undefined;
+  const pageUrls: Record<number, string> = {};
+
+  const recordPageHref = (pageNum: number, href: string) => {
+    if (!Number.isFinite(pageNum) || pageNum < 1) return;
+    if (pageNum > maxPage) maxPage = pageNum;
+    const cleanHref = href.trim();
+    if (!cleanHref || cleanHref === '#') return;
+    if (!pageUrls[pageNum]) {
+      pageUrls[pageNum] = cleanHref.replace(/^\/+/, '');
+    }
+    if (!pageTemplate && /-p\d+\.php(?:[?#]|$)/i.test(cleanHref)) {
+      pageTemplate = cleanHref.replace(/^\/+/, '');
+    }
+  };
 
   const inspectEl = (_: number, el: unknown) => {
     const $el = $(el as Parameters<typeof $>[0]);
     const text = $el.text().replace(/\s+/g, ' ').trim();
+    const href = ($el.attr('href') ?? '').trim();
+
+    let parsedPageFromText: number | null = null;
     if (/^\d+$/.test(text)) {
       const n = Number.parseInt(text, 10);
-      if (Number.isFinite(n) && n > maxPage) maxPage = n;
+      if (Number.isFinite(n) && n >= 1) {
+        parsedPageFromText = n;
+        if (n > maxPage) maxPage = n;
+      }
     }
-    const href = ($el.attr('href') ?? '').trim();
-    if (!href) return;
+
+    if (!href || href === '#') return;
+
     const hrefMatch = href.match(/-p(\d+)\.php(?:[?#]|$)/i);
     if (hrefMatch) {
       const n = Number.parseInt(hrefMatch[1], 10);
-      if (Number.isFinite(n) && n > maxPage) maxPage = n;
-      if (!pageTemplate) {
-        pageTemplate = href;
-      }
+      recordPageHref(n, href);
+    } else if (parsedPageFromText !== null) {
+      recordPageHref(parsedPageFromText, href);
     }
   };
 
+  // Primary GSMArena pagination block: .nav-pages a and .nav-pages strong, plus fallback selectors.
   $(
     '.nav-pages a, .nav-pages strong, .review-nav a[href*="-p"], .nav-pages-prevnext a, a.pages-next, a.prevnextbutton, link[rel="next"]',
   ).each(inspectEl);
@@ -319,11 +360,12 @@ export function parsePaginationMeta(
     const href = ($btn.attr('href') ?? '').trim();
     if (!href || href === '#') return;
     const targetMatch = href.match(/-p(\d+)\.php(?:[?#]|$)/i);
-    if (targetMatch && Number.parseInt(targetMatch[1], 10) <= currentPage) return;
-    nextEnabled = true;
-    if (!pageTemplate && targetMatch) {
-      pageTemplate = href;
+    if (targetMatch) {
+      const nextNum = Number.parseInt(targetMatch[1], 10);
+      if (nextNum <= currentPage) return;
+      recordPageHref(nextNum, href);
     }
+    nextEnabled = true;
   });
 
   // Fallback estimate from makers.php3 deviceCount when GSMArena omits distant page links
@@ -344,7 +386,7 @@ export function parsePaginationMeta(
     maxPage = currentPage + 1;
   }
 
-  return { totalPages: Math.max(1, maxPage), hasNextPage, pageTemplate };
+  return { totalPages: Math.max(1, maxPage), hasNextPage, pageTemplate, pageUrls };
 }
 
 interface RawUpstreamPage {
@@ -354,6 +396,7 @@ interface RawUpstreamPage {
   hasNextPage: boolean;
   reachedPre2000: boolean;
   pageTemplate?: string;
+  pageUrls: Record<number, string>;
 }
 
 function isValidRawPage(page: RawUpstreamPage, expectedDeviceCount = 0, upstreamPage = 1): boolean {
@@ -400,7 +443,7 @@ export function parseRawMakerPageHtml(
     }
   }
 
-  const { totalPages, hasNextPage, pageTemplate } = parsePaginationMeta($, upstreamPage, {
+  const { totalPages, hasNextPage, pageTemplate, pageUrls } = parsePaginationMeta($, upstreamPage, {
     expectedDeviceCount,
     rawCardCount,
   });
@@ -438,6 +481,7 @@ export function parseRawMakerPageHtml(
     hasNextPage,
     reachedPre2000,
     pageTemplate,
+    pageUrls,
   };
 }
 
@@ -452,13 +496,14 @@ async function fetchRawMakerPage(
   hintBrandSlug: string,
   expectedDeviceCount = 0,
   pageTemplate?: string,
+  pageUrls?: Record<number, string>,
 ): Promise<RawUpstreamPage> {
   const cacheKey = `raw-maker:${makerKey.toLowerCase()}:p${upstreamPage}`;
   const cached = await cacheService.getOrLoad<RawUpstreamPage>(
     cacheKey,
     TTL_RAW_PAGE_SECONDS,
     async () => {
-      const url = buildPageUrl(basePath, upstreamPage, pageTemplate);
+      const url = buildPageUrl(basePath, upstreamPage, pageTemplate, pageUrls);
       const html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
       return parseRawMakerPageHtml(html, upstreamPage, hintBrandSlug, expectedDeviceCount);
     },
@@ -501,12 +546,15 @@ export async function fetchBrandListing(
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
 
   if (!needsFiltering) {
-    // Reuse pagination template discovered on page 1 if cached and requesting page > 1.
-    const page1Cached =
+    // Reuse exact .nav-pages href map & template discovered on page 1 or previous page if cached.
+    const makerLower = brand.gsmarenaMakerName.toLowerCase();
+    const cachedRefPage =
       safePage > 1
-        ? cacheService.get<RawUpstreamPage>(`raw-maker:${brand.gsmarenaMakerName.toLowerCase()}:p1`)
-            ?.value?.pageTemplate
+        ? (cacheService.get<RawUpstreamPage>(`raw-maker:${makerLower}:p${safePage - 1}`)?.value ??
+            cacheService.get<RawUpstreamPage>(`raw-maker:${makerLower}:p1`)?.value)
         : undefined;
+    const refTemplate = cachedRefPage?.pageTemplate;
+    const refPageUrls = cachedRefPage?.pageUrls;
 
     let rawPage: RawUpstreamPage;
     try {
@@ -516,7 +564,8 @@ export async function fetchBrandListing(
         safePage,
         brand.slug,
         expectedDeviceCount,
-        page1Cached,
+        refTemplate,
+        refPageUrls,
       );
     } catch (error) {
       // Only query makers.php3 dynamically if the curated static path returned 404.
@@ -532,7 +581,8 @@ export async function fetchBrandListing(
             safePage,
             brand.slug,
             expectedDeviceCount,
-            page1Cached,
+            refTemplate,
+            refPageUrls,
           );
         } else {
           throw error;
@@ -551,10 +601,11 @@ export async function fetchBrandListing(
       })
       .map((e) => e.item);
 
-    const hasNextPage = rawPage.hasNextPage && !rawPage.reachedPre2000;
+    const knownTotalPages = Math.max(1, rawPage.totalPages, cachedRefPage?.totalPages ?? 1);
+    const hasNextPage = (rawPage.hasNextPage || safePage < knownTotalPages) && !rawPage.reachedPre2000;
     const totalPages = rawPage.reachedPre2000
       ? Math.max(1, safePage)
-      : Math.max(1, rawPage.totalPages, safePage + (hasNextPage ? 1 : 0));
+      : Math.max(1, knownTotalPages, safePage + (hasNextPage ? 1 : 0));
 
     return {
       items: sorted,
@@ -577,6 +628,7 @@ export async function fetchBrandListing(
   let parentHasNext = true;
   let totalRawScanned = 0;
   let discoveredTemplate: string | undefined;
+  let discoveredPageUrls: Record<number, string> = {};
 
   while (upstreamPage <= maxScanBudget) {
     let rawPage: RawUpstreamPage;
@@ -588,6 +640,7 @@ export async function fetchBrandListing(
         brand.parentBrandSlug ?? brand.slug,
         expectedDeviceCount,
         discoveredTemplate,
+        discoveredPageUrls,
       );
     } catch (error) {
       if (upstreamPage === 1) throw error;
@@ -597,6 +650,9 @@ export async function fetchBrandListing(
 
     if (rawPage.pageTemplate && !discoveredTemplate) {
       discoveredTemplate = rawPage.pageTemplate;
+    }
+    if (rawPage.pageUrls) {
+      discoveredPageUrls = { ...discoveredPageUrls, ...rawPage.pageUrls };
     }
     parentTotalPages = Math.max(parentTotalPages, rawPage.totalPages);
     totalRawScanned += rawPage.items.length;
@@ -661,29 +717,23 @@ export async function fetchBrandListing(
 export type LatestTypeFilter = 'all' | 'phone' | 'tablet';
 
 const TABLET_MAKER_SLUGS = [
-  'honor',
   'apple',
   'samsung',
   'xiaomi',
+  'honor',
   'lenovo',
-  'huawei',
-  'oppo',
 ];
 
 const LATEST_PHONE_MAKER_SLUGS = [
-  'honor',
   'samsung',
   'apple',
   'xiaomi',
-  'oppo',
 ];
 
 const LATEST_ALL_MAKER_SLUGS = [
-  'honor',
   'apple',
   'samsung',
   'xiaomi',
-  'oppo',
 ];
 
 /**

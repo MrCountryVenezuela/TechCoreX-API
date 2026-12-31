@@ -32,12 +32,13 @@ import {
 } from './specParser.js';
 
 const PAGE_SIZE = 20;
-const LISTING_HYDRATE_CONCURRENCY = 6;
+const BRAND_PAGE_SIZE = 40;
+const LISTING_HYDRATE_CONCURRENCY = 2;
 const HYDRATE_DEVICE_TIMEOUT_MS = 2500;
-const BRAND_HYDRATE_LIMIT = 6;
-const BRAND_HYDRATE_DEADLINE_MS = 2800;
-const LATEST_HYDRATE_LIMIT = 12;
-const LATEST_HYDRATE_DEADLINE_MS = 3200;
+const BRAND_HYDRATE_LIMIT = 4;
+const BRAND_HYDRATE_DEADLINE_MS = 2600;
+const LATEST_HYDRATE_LIMIT = 6;
+const LATEST_HYDRATE_DEADLINE_MS = 2800;
 
 interface CachedExactDate {
   releaseDate: string;
@@ -202,7 +203,10 @@ export async function getDevicesByBrand(
     `brand:${brand.slug}:p${safePage}`,
     TTL_LIST_SECONDS,
     async () => {
-      const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
+      const listing = await fetchBrandListing(brand, safePage, BRAND_PAGE_SIZE);
+      // Keep EVERY phone and tablet found on the GSMArena page (~40-50 models).
+      // Never discard items for having 0 battery or 0 display before opening their individual spec page;
+      // filter only obvious wearables/accessories and explicitly cancelled/rumored prototypes.
       const filtered = mapSummariesInstant(listing.items).filter(
         (d) =>
           (d.release_year === 0 || isValidReleaseYear(d.release_year)) &&
@@ -225,8 +229,8 @@ export async function getDevicesByBrand(
         })
         .map((e) => withFormattedListingFields(e.d));
 
-      // Fast non-blocking hydration: enrich at most the first 6 uncached devices on this page
-      // in a single parallel wave with strict 2500ms AbortSignal timeout and 7-day exact-date cache.
+      // Hydrate at most the top 4 uncached devices in parallel (polite concurrency=2 to avoid GSMArena 429s)
+      // WITHOUT ever slicing or truncating the full page list returned below.
       const hydrated = await hydrateListingDevices(baseSorted, {
         concurrency: LISTING_HYDRATE_CONCURRENCY,
         maxTargets: BRAND_HYDRATE_LIMIT,

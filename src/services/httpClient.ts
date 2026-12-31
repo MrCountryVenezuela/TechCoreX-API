@@ -20,9 +20,9 @@ export interface FetchHtmlOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 6500;
-const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MAX_RETRIES = 1;
 const BASE_BACKOFF_MS = 850;
-const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 45_000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 20_000;
 
 let rateLimitCooldownUntil = 0;
 

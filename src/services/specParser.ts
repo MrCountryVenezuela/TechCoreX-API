@@ -1659,18 +1659,13 @@ export function isCancelledUnannouncedPrototype(device: DeviceDto): boolean {
   const statusRaw = (device.specs?.summary?.status_raw ?? '').toLowerCase();
   const announced = (device.announced_date || '').toLowerCase();
   const combined = `${statusRaw} ${announced}`;
-  const hasRealDate = isValidReleaseYear(device.release_year) || (device.release_timestamp_ms ?? 0) > 0;
-  const hasHardware = device.display_size_inches > 0 || device.battery_mah > 0;
 
-  // Exclude cancelled / unannounced / rumored prototypes with no display and no battery
+  // Only exclude explicitly cancelled / rumored / unannounced entries.
+  // Never discard legitimate listing items just because their tooltip omitted display/battery/date before opening the spec page.
   if (
-    (device.status === 'rumored' || /\bcancell?ed\b|\bnot\s+(?:officially\s+)?announced\b|\brumou?red\b/i.test(combined)) &&
-    !hasHardware
+    device.status === 'rumored' ||
+    /\bcancell?ed\b|\bnot\s+(?:officially\s+)?announced\b|\brumou?red\b/i.test(combined)
   ) {
-    return true;
-  }
-  // Also exclude shell entries that have neither a release date nor display/battery specs
-  if (!hasRealDate && !hasHardware) {
     return true;
   }
   return false;
