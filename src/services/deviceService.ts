@@ -270,7 +270,14 @@ function scheduleBrandEnrichment(
         const cacheKey = `brand:${brandSlug}:p${page}`;
         const existing = cacheService.get<BrandPagePayload>(cacheKey)?.value;
         if (existing && Array.isArray(existing.items)) {
-          const mergedItems = existing.items.map((item) => updates.get(item.slug) ?? item);
+          const mergedItems = existing.items
+            .map((item) => withFormattedListingFields(updates.get(item.slug) ?? item))
+            .map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) }))
+            .sort((a, b) => {
+              if (a.sortDate !== b.sortDate) return b.sortDate - a.sortDate;
+              return a.idx - b.idx;
+            })
+            .map((e) => e.d);
           cacheService.set(
             cacheKey,
             { ...existing, items: mergedItems },
@@ -447,17 +454,20 @@ export async function getLatestDevices(
 
       // Preliminary sort by tooltip release timestamp descending (preserving source order on ties)
       // so enrichment prioritizes the actual newest phones and tablets.
+      const tooltipTs = (tooltip: string): number => {
+        const announcedClause =
+          tooltip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? '';
+        const releasedClause =
+          tooltip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? '';
+        return parseExactReleaseTimestamp(
+          announcedClause,
+          releasedClause,
+          releasedClause ? `Released ${releasedClause}` : '',
+        ).timestampMs;
+      };
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
-        const ta = parseExactReleaseTimestamp(
-          (a.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
-          '',
-          a.tooltip,
-        ).timestampMs;
-        const tb = parseExactReleaseTimestamp(
-          (b.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
-          '',
-          b.tooltip,
-        ).timestampMs;
+        const ta = tooltipTs(a.tooltip);
+        const tb = tooltipTs(b.tooltip);
         const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
         const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
         if (sb !== sa) return sb - sa;
@@ -475,10 +485,13 @@ export async function getLatestDevices(
       // Instant pass: reuse cached 24h details + tooltip summaries with zero blocking HTTP calls.
       let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
 
-      // Cold-start fallback: only if instant pass returned fewer than 5 devices, run ONE fast
-      // parallel Promise.allSettled batch (up to 8 devices, 2.5s timeout each).
-      if (valid.length < 5) {
-        const quickBatch = sortedCandidates.slice(0, 8);
+      // Cold-start fallback: if fewer than 5 devices or fewer than 5 of the top 10 have exact dates,
+      // run ONE fast parallel Promise.allSettled batch (up to 10 devices, 2.5s timeout each).
+      const topExactDateCount = valid
+        .slice(0, 10)
+        .filter((d) => Boolean(d.releaseDate && EXACT_DATE_RE.test(d.releaseDate))).length;
+      if (valid.length < 5 || topExactDateCount < 5) {
+        const quickBatch = sortedCandidates.slice(0, 10);
         const settled = await Promise.allSettled(
           quickBatch.map((item) => enrichLatestCandidate(item)),
         );

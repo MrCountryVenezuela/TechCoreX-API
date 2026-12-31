@@ -80,6 +80,21 @@ export function pickBestSrcsetUrl(srcset: string | undefined | null): string | n
   return bestUrl;
 }
 
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
 const MONTH_MAP: Record<string, number> = {
   jan: 0, january: 0,
   feb: 1, february: 1,
@@ -105,71 +120,156 @@ export function isValidReleaseYear(year: number): boolean {
   return Number.isInteger(year) && year >= MIN_VALID_RELEASE_YEAR && year <= getMaxValidReleaseYear();
 }
 
-function parseDateComponents(raw: string): { year: number; month: number; day: number; hasMonth: boolean } | null {
+interface ParsedDateComponents {
+  year: number;
+  month: number;
+  day: number;
+  hasMonth: boolean;
+  hasDay: boolean;
+}
+
+function parseDateComponents(raw: string): ParsedDateComponents | null {
   const s = cleanText(raw);
   if (!s) return null;
   const maxYear = getMaxValidReleaseYear();
 
-  // Pattern 1: "2025, February 03" or "2025, February"
-  const ymd = s.match(/\b(20\d{2}|199\d),?\s+([A-Za-z]+)(?:\s+(\d{1,2}))?\b/);
-  if (ymd) {
-    const monthIdx = MONTH_MAP[ymd[2].toLowerCase()];
-    const year = Number.parseInt(ymd[1], 10);
-    if (monthIdx !== undefined && year >= 1990 && year <= maxYear) {
-      const day = ymd[3] ? Math.min(31, Math.max(1, Number.parseInt(ymd[3], 10))) : 1;
-      return { year, month: monthIdx, day, hasMonth: true };
+  const isValidYr = (yr: number) => yr >= 1990 && yr <= maxYear;
+  const isValidDay = (d: number) => d >= 1 && d <= 31;
+
+  // 1. Already formatted DD/MM/YYYY
+  const dmySlash = s.match(/^(\d{2})\/(\d{2})\/(199\d|20\d{2})$/);
+  if (dmySlash) {
+    const day = Number.parseInt(dmySlash[1], 10);
+    const month = Number.parseInt(dmySlash[2], 10) - 1;
+    const year = Number.parseInt(dmySlash[3], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11 && isValidDay(day)) {
+      return { year, month, day, hasMonth: true, hasDay: true };
     }
   }
 
-  // Pattern 2: "February 03, 2025" / "February 03 2025" / "Feb 2025"
-  const mdy = s.match(/\b([A-Za-z]+)(?:\s+(\d{1,2}))?,?\s+(20\d{2}|199\d)\b/);
-  if (mdy) {
-    const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
-    const year = Number.parseInt(mdy[3], 10);
-    if (monthIdx !== undefined && year >= 1990 && year <= maxYear) {
-      const day = mdy[2] ? Math.min(31, Math.max(1, Number.parseInt(mdy[2], 10))) : 1;
-      return { year, month: monthIdx, day, hasMonth: true };
+  // 2. Already formatted MM/YYYY
+  const mySlash = s.match(/^(\d{2})\/(199\d|20\d{2})$/);
+  if (mySlash) {
+    const month = Number.parseInt(mySlash[1], 10) - 1;
+    const year = Number.parseInt(mySlash[2], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11) {
+      return { year, month, day: 0, hasMonth: true, hasDay: false };
     }
   }
 
-  // Pattern 3: generic year only (no month) strictly within [1990, currentYear]
-  const yrOnly = s.match(/\b(20\d{2}|199\d)\b/);
-  if (yrOnly) {
-    const year = Number.parseInt(yrOnly[1], 10);
-    if (year >= 1990 && year <= maxYear) {
-      return { year, month: 0, day: 1, hasMonth: false };
+  // 3. Year-Month-Day with optional commas (e.g. "2026, December 22" or "2026, December, 22")
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\s*,?\s*([A-Za-z]+)\s*,?\s*(\d{1,2})\b/gi)) {
+    const year = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    const day = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== undefined && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+
+  // 4. Day-Month-Year with optional commas (e.g. "22 December 2026" or "22, December, 2026")
+  for (const m of s.matchAll(/\b(\d{1,2})\s*,?\s*([A-Za-z]+)\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const day = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    const year = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== undefined && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+
+  // 5. Month-Day-Year with optional comma (e.g. "December 22, 2026" or "December 22 2026")
+  for (const m of s.matchAll(/\b([A-Za-z]+)\s+(\d{1,2})\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const monthIdx = MONTH_MAP[m[1].toLowerCase()];
+    const day = Number.parseInt(m[2], 10);
+    const year = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== undefined && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+
+  // 6a. Year-Month without day (e.g. "2026, December")
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\s*,?\s*([A-Za-z]+)\b/gi)) {
+    const year = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    if (isValidYr(year) && monthIdx !== undefined) {
+      return { year, month: monthIdx, day: 0, hasMonth: true, hasDay: false };
+    }
+  }
+
+  // 6b. Month-Year without day (e.g. "December 2026" or "December, 2026")
+  for (const m of s.matchAll(/\b([A-Za-z]+)\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const monthIdx = MONTH_MAP[m[1].toLowerCase()];
+    const year = Number.parseInt(m[2], 10);
+    if (isValidYr(year) && monthIdx !== undefined) {
+      return { year, month: monthIdx, day: 0, hasMonth: true, hasDay: false };
+    }
+  }
+
+  // 7. Generic year only (no month, no day) strictly within [1990, currentYear]
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\b/g)) {
+    const year = Number.parseInt(m[1], 10);
+    if (isValidYr(year)) {
+      return { year, month: -1, day: 0, hasMonth: false, hasDay: false };
     }
   }
 
   return null;
 }
 
+export function extractReleasedClause(statusText: string): string {
+  const s = cleanText(statusText);
+  if (!s) return '';
+  const relMatch = s.match(/\breleased\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
+  if (relMatch) return cleanText(relMatch[1]);
+  const expMatch = s.match(/\bexp\.\s*release\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
+  if (expMatch) return cleanText(expMatch[1]);
+  return '';
+}
+
 export function parseExactReleaseTimestamp(
   announcedDate: string,
   releasedDate = '',
   statusRaw = '',
-): { timestampMs: number; hasMonth: boolean } {
-  const relMatch = statusRaw.match(/released\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?)/i);
-  const candidates = [relMatch?.[1] ?? '', releasedDate, announcedDate];
+): { timestampMs: number; hasMonth: boolean; hasDay: boolean } {
+  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+
+  // Pass 1: exact day/month/year (prioritizing Released over Announced)
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && parsed.hasDay) {
+      return {
+        timestampMs: Date.UTC(parsed.year, parsed.month, parsed.day),
+        hasMonth: true,
+        hasDay: true,
+      };
+    }
+  }
+
+  // Pass 2: month/year without day
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth) {
       return {
-        timestampMs: Date.UTC(parsed.year, parsed.month, parsed.day),
+        timestampMs: Date.UTC(parsed.year, parsed.month, 1),
         hasMonth: true,
+        hasDay: false,
       };
     }
   }
+
+  // Pass 3: valid year only
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed) {
       return {
         timestampMs: Date.UTC(parsed.year, 0, 1),
         hasMonth: false,
+        hasDay: false,
       };
     }
   }
-  return { timestampMs: 0, hasMonth: false };
+
+  return { timestampMs: 0, hasMonth: false, hasDay: false };
 }
 
 export function hasRealReleaseDate(device: DeviceDto): boolean {
@@ -227,19 +327,27 @@ function parseReleaseYear(yearText: string, statusText: string): number {
 function parseAnnouncedDate(yearText: string): string {
   const cleaned = cleanText(yearText);
   if (!cleaned) return '';
-  const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+(?:\s*\d{1,2})?|Q[1-4]))?/);
-  if (match) {
-    return match[2] ? `${match[2].trim()} ${match[1]}` : match[1];
+  const parsed = parseDateComponents(cleaned);
+  if (parsed) {
+    if (parsed.hasMonth && parsed.hasDay) {
+      return `${MONTH_NAMES[parsed.month]} ${parsed.day}, ${parsed.year}`;
+    }
+    if (parsed.hasMonth) {
+      return `${MONTH_NAMES[parsed.month]} ${parsed.year}`;
+    }
+    const quarterMatch = cleaned.match(/\b(Q[1-4])\b/i);
+    if (quarterMatch && isValidReleaseYear(parsed.year)) {
+      return `${quarterMatch[1].toUpperCase()} ${parsed.year}`;
+    }
+    if (isValidReleaseYear(parsed.year)) {
+      return String(parsed.year);
+    }
   }
   return cleaned;
 }
 
 function parseReleasedDate(statusText: string): string {
-  const relMatch = statusText.match(
-    /(?:released|exp\.\s*release)\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s*\d{1,2})?)?)/i,
-  );
-  if (relMatch) return cleanText(relMatch[1]);
-  return '';
+  return extractReleasedClause(statusText);
 }
 
 function parseDeviceStatus(statusText: string): DeviceStatusKey {
@@ -1159,8 +1267,9 @@ export function parseDeviceDetailHtml(
 }
 
 /**
- * Formats a release date strictly as DD/MM/YYYY when month/year (or day/month/year)
- * is known, or "YYYY" if only the year is available.
+ * Formats a release date strictly as DD/MM/YYYY when a real day is known
+ * (prioritizing "Released" over "Announced"), MM/YYYY when only month+year
+ * are known, or "YYYY" when only the year is available — never inventing day "01".
  */
 export function formatReleaseDateDDMMYYYY(
   announcedDate: string,
@@ -1168,33 +1277,22 @@ export function formatReleaseDateDDMMYYYY(
   statusRaw = '',
   fallbackYear = 0,
 ): string {
-  const relMatch = statusRaw.match(/released\s+(20\d{2}|199\d)(?:,\s*([A-Za-z]+)(?:\s+(\d{1,2}))?)?/i);
-  const relCandidate = relMatch
-    ? [relMatch[1], relMatch[2], relMatch[3]].filter(Boolean).join(' ')
-    : '';
-  const candidates = [relCandidate, releasedDate, announcedDate, statusRaw];
-
+  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
   const pad2 = (n: number) => String(n).padStart(2, '0');
 
-  // Pass 1: exact day/month/year
+  // Pass 1: exact day/month/year (prioritizing Released over Announced)
   for (const c of candidates) {
-    const cleaned = cleanText(c);
-    if (!cleaned) continue;
-    const hasDay =
-      /\b(?:199\d|20\d{2}),?\s+[A-Za-z]+\s+\d{1,2}\b/.test(cleaned) ||
-      /\b[A-Za-z]+\s+\d{1,2},?\s+(?:199\d|20\d{2})\b/.test(cleaned);
-    if (!hasDay) continue;
-    const parsed = parseDateComponents(cleaned);
-    if (parsed && parsed.hasMonth) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && parsed.hasDay && isValidReleaseYear(parsed.year)) {
       return `${pad2(parsed.day)}/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
 
-  // Pass 2: month/year -> 01/MM/YYYY
+  // Pass 2: month/year only — do NOT invent day "01"
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
-    if (parsed && parsed.hasMonth) {
-      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
+    if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
+      return `${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
 
@@ -1223,18 +1321,19 @@ export function formatBatteryLabel(batteryMah: number): string {
 }
 
 /**
- * Converts a DD/MM/YYYY (or YYYY) release date strictly into a comparable YYYYMMDD integer
- * for deterministic newest -> oldest sorting.
+ * Converts a DD/MM/YYYY (or MM/YYYY or YYYY) release date strictly into a comparable
+ * YYYYMMDD integer for deterministic newest -> oldest sorting.
  */
 export function releaseDateToSortableInt(device: DeviceDto): number {
   const formatted =
-    device.releaseDate ||
     formatReleaseDateDDMMYYYY(
       device.announced_date || device.specs?.summary?.announced_date || '',
       device.released_date ?? device.specs?.summary?.released_date ?? '',
       device.specs?.summary?.status_raw ?? '',
-      device.release_year,
-    );
+      0,
+    ) ||
+    device.releaseDate ||
+    (isValidReleaseYear(device.release_year) ? String(device.release_year) : '');
 
   const dmy = formatted.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (dmy) {
@@ -1244,9 +1343,16 @@ export function releaseDateToSortableInt(device: DeviceDto): number {
     return year * 10000 + month * 100 + day;
   }
 
+  const my = formatted.match(/^(\d{2})\/(\d{4})$/);
+  if (my) {
+    const month = Number.parseInt(my[1], 10);
+    const year = Number.parseInt(my[2], 10);
+    return year * 10000 + month * 100;
+  }
+
   const yr = formatted.match(/^(\d{4})$/);
   if (yr) {
-    return Number.parseInt(yr[1], 10) * 10000 + 101;
+    return Number.parseInt(yr[1], 10) * 10000;
   }
 
   const ts =
@@ -1317,16 +1423,13 @@ export function buildSummaryDeviceDto(
   options?: { isLatest?: boolean; regionalVariantNote?: string },
 ): DeviceDto {
   const tip = summary.tooltip || '';
-  const announcedMatch = tip.match(
-    /Announced\s+((?:[A-Za-z]+\s+\d{1,2},?\s+)?(?:199\d|20\d{2})|[A-Za-z]+\s+(?:199\d|20\d{2})|Q[1-4]\s+(?:199\d|20\d{2})|(?:199\d|20\d{2}))/i,
-  );
-  const releasedMatch = tip.match(
-    /Released\s+((?:199\d|20\d{2})(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?|[A-Za-z]+\s+(?:199\d|20\d{2}))/i,
-  );
-  const announcedDate = announcedMatch ? cleanText(announcedMatch[1]) : '';
-  const releasedDate = releasedMatch ? cleanText(releasedMatch[1]) : '';
-  const statusClause = releasedDate ? `Released ${releasedDate}` : '';
-  const releaseYear = parseReleaseYear(announcedDate, statusClause);
+  const announcedClause = tip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? '';
+  const releasedClause =
+    tip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? '';
+  const announcedDate = parseAnnouncedDate(announcedClause);
+  const statusClause = releasedClause ? `Released ${cleanText(releasedClause)}` : '';
+  const releasedDate = parseReleasedDate(statusClause);
+  const releaseYear = parseReleaseYear(announcedClause, statusClause);
   const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
   const chipsetMatch = tip.match(/display,\s*([^,]+?)\s+chipset/i);
   const chipset = chipsetMatch ? cleanText(chipsetMatch[1]) : '';

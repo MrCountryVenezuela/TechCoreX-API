@@ -1407,6 +1407,20 @@ function pickBestSrcsetUrl(srcset) {
   }
   return bestUrl;
 }
+var MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
 var MONTH_MAP = {
   jan: 0,
   january: 0,
@@ -1444,42 +1458,99 @@ function parseDateComponents(raw) {
   const s = cleanText(raw);
   if (!s) return null;
   const maxYear = getMaxValidReleaseYear();
-  const ymd = s.match(/\b(20\d{2}|199\d),?\s+([A-Za-z]+)(?:\s+(\d{1,2}))?\b/);
-  if (ymd) {
-    const monthIdx = MONTH_MAP[ymd[2].toLowerCase()];
-    const year = Number.parseInt(ymd[1], 10);
-    if (monthIdx !== void 0 && year >= 1990 && year <= maxYear) {
-      const day = ymd[3] ? Math.min(31, Math.max(1, Number.parseInt(ymd[3], 10))) : 1;
-      return { year, month: monthIdx, day, hasMonth: true };
+  const isValidYr = (yr) => yr >= 1990 && yr <= maxYear;
+  const isValidDay = (d) => d >= 1 && d <= 31;
+  const dmySlash = s.match(/^(\d{2})\/(\d{2})\/(199\d|20\d{2})$/);
+  if (dmySlash) {
+    const day = Number.parseInt(dmySlash[1], 10);
+    const month = Number.parseInt(dmySlash[2], 10) - 1;
+    const year = Number.parseInt(dmySlash[3], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11 && isValidDay(day)) {
+      return { year, month, day, hasMonth: true, hasDay: true };
     }
   }
-  const mdy = s.match(/\b([A-Za-z]+)(?:\s+(\d{1,2}))?,?\s+(20\d{2}|199\d)\b/);
-  if (mdy) {
-    const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
-    const year = Number.parseInt(mdy[3], 10);
-    if (monthIdx !== void 0 && year >= 1990 && year <= maxYear) {
-      const day = mdy[2] ? Math.min(31, Math.max(1, Number.parseInt(mdy[2], 10))) : 1;
-      return { year, month: monthIdx, day, hasMonth: true };
+  const mySlash = s.match(/^(\d{2})\/(199\d|20\d{2})$/);
+  if (mySlash) {
+    const month = Number.parseInt(mySlash[1], 10) - 1;
+    const year = Number.parseInt(mySlash[2], 10);
+    if (isValidYr(year) && month >= 0 && month <= 11) {
+      return { year, month, day: 0, hasMonth: true, hasDay: false };
     }
   }
-  const yrOnly = s.match(/\b(20\d{2}|199\d)\b/);
-  if (yrOnly) {
-    const year = Number.parseInt(yrOnly[1], 10);
-    if (year >= 1990 && year <= maxYear) {
-      return { year, month: 0, day: 1, hasMonth: false };
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\s*,?\s*([A-Za-z]+)\s*,?\s*(\d{1,2})\b/gi)) {
+    const year = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    const day = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== void 0 && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+  for (const m of s.matchAll(/\b(\d{1,2})\s*,?\s*([A-Za-z]+)\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const day = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    const year = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== void 0 && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+  for (const m of s.matchAll(/\b([A-Za-z]+)\s+(\d{1,2})\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const monthIdx = MONTH_MAP[m[1].toLowerCase()];
+    const day = Number.parseInt(m[2], 10);
+    const year = Number.parseInt(m[3], 10);
+    if (isValidYr(year) && monthIdx !== void 0 && isValidDay(day)) {
+      return { year, month: monthIdx, day, hasMonth: true, hasDay: true };
+    }
+  }
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\s*,?\s*([A-Za-z]+)\b/gi)) {
+    const year = Number.parseInt(m[1], 10);
+    const monthIdx = MONTH_MAP[m[2].toLowerCase()];
+    if (isValidYr(year) && monthIdx !== void 0) {
+      return { year, month: monthIdx, day: 0, hasMonth: true, hasDay: false };
+    }
+  }
+  for (const m of s.matchAll(/\b([A-Za-z]+)\s*,?\s*(199\d|20\d{2})\b/gi)) {
+    const monthIdx = MONTH_MAP[m[1].toLowerCase()];
+    const year = Number.parseInt(m[2], 10);
+    if (isValidYr(year) && monthIdx !== void 0) {
+      return { year, month: monthIdx, day: 0, hasMonth: true, hasDay: false };
+    }
+  }
+  for (const m of s.matchAll(/\b(199\d|20\d{2})\b/g)) {
+    const year = Number.parseInt(m[1], 10);
+    if (isValidYr(year)) {
+      return { year, month: -1, day: 0, hasMonth: false, hasDay: false };
     }
   }
   return null;
 }
+function extractReleasedClause(statusText) {
+  const s = cleanText(statusText);
+  if (!s) return "";
+  const relMatch = s.match(/\breleased\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
+  if (relMatch) return cleanText(relMatch[1]);
+  const expMatch = s.match(/\bexp\.\s*release\s+([^;|)]+?)(?:\.(?:\s|$)|$)/i);
+  if (expMatch) return cleanText(expMatch[1]);
+  return "";
+}
 function parseExactReleaseTimestamp(announcedDate, releasedDate = "", statusRaw = "") {
-  const relMatch = statusRaw.match(/released\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?)/i);
-  const candidates = [relMatch?.[1] ?? "", releasedDate, announcedDate];
+  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && parsed.hasDay) {
+      return {
+        timestampMs: Date.UTC(parsed.year, parsed.month, parsed.day),
+        hasMonth: true,
+        hasDay: true
+      };
+    }
+  }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth) {
       return {
-        timestampMs: Date.UTC(parsed.year, parsed.month, parsed.day),
-        hasMonth: true
+        timestampMs: Date.UTC(parsed.year, parsed.month, 1),
+        hasMonth: true,
+        hasDay: false
       };
     }
   }
@@ -1488,11 +1559,12 @@ function parseExactReleaseTimestamp(announcedDate, releasedDate = "", statusRaw 
     if (parsed) {
       return {
         timestampMs: Date.UTC(parsed.year, 0, 1),
-        hasMonth: false
+        hasMonth: false,
+        hasDay: false
       };
     }
   }
-  return { timestampMs: 0, hasMonth: false };
+  return { timestampMs: 0, hasMonth: false, hasDay: false };
 }
 function hasRealReleaseDate(device) {
   const statusRaw = device.specs?.summary?.status_raw ?? "";
@@ -1542,18 +1614,26 @@ function parseReleaseYear(yearText, statusText) {
 function parseAnnouncedDate(yearText) {
   const cleaned = cleanText(yearText);
   if (!cleaned) return "";
-  const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+(?:\s*\d{1,2})?|Q[1-4]))?/);
-  if (match) {
-    return match[2] ? `${match[2].trim()} ${match[1]}` : match[1];
+  const parsed = parseDateComponents(cleaned);
+  if (parsed) {
+    if (parsed.hasMonth && parsed.hasDay) {
+      return `${MONTH_NAMES[parsed.month]} ${parsed.day}, ${parsed.year}`;
+    }
+    if (parsed.hasMonth) {
+      return `${MONTH_NAMES[parsed.month]} ${parsed.year}`;
+    }
+    const quarterMatch = cleaned.match(/\b(Q[1-4])\b/i);
+    if (quarterMatch && isValidReleaseYear(parsed.year)) {
+      return `${quarterMatch[1].toUpperCase()} ${parsed.year}`;
+    }
+    if (isValidReleaseYear(parsed.year)) {
+      return String(parsed.year);
+    }
   }
   return cleaned;
 }
 function parseReleasedDate(statusText) {
-  const relMatch = statusText.match(
-    /(?:released|exp\.\s*release)\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s*\d{1,2})?)?)/i
-  );
-  if (relMatch) return cleanText(relMatch[1]);
-  return "";
+  return extractReleasedClause(statusText);
 }
 function parseDeviceStatus(statusText) {
   const lower = statusText.toLowerCase();
@@ -2263,24 +2343,18 @@ function parseDeviceDetailHtml(html, slug, options) {
   };
 }
 function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw = "", fallbackYear = 0) {
-  const relMatch = statusRaw.match(/released\s+(20\d{2}|199\d)(?:,\s*([A-Za-z]+)(?:\s+(\d{1,2}))?)?/i);
-  const relCandidate = relMatch ? [relMatch[1], relMatch[2], relMatch[3]].filter(Boolean).join(" ") : "";
-  const candidates = [relCandidate, releasedDate, announcedDate, statusRaw];
+  const candidates = [extractReleasedClause(statusRaw), releasedDate, announcedDate, statusRaw];
   const pad2 = (n) => String(n).padStart(2, "0");
   for (const c of candidates) {
-    const cleaned = cleanText(c);
-    if (!cleaned) continue;
-    const hasDay = /\b(?:199\d|20\d{2}),?\s+[A-Za-z]+\s+\d{1,2}\b/.test(cleaned) || /\b[A-Za-z]+\s+\d{1,2},?\s+(?:199\d|20\d{2})\b/.test(cleaned);
-    if (!hasDay) continue;
-    const parsed = parseDateComponents(cleaned);
-    if (parsed && parsed.hasMonth) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth && parsed.hasDay && isValidReleaseYear(parsed.year)) {
       return `${pad2(parsed.day)}/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
-    if (parsed && parsed.hasMonth) {
-      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
+    if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
+      return `${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
   for (const c of candidates) {
@@ -2301,12 +2375,12 @@ function formatBatteryLabel(batteryMah) {
   return `${Math.round(batteryMah)} mAh`;
 }
 function releaseDateToSortableInt(device) {
-  const formatted = device.releaseDate || formatReleaseDateDDMMYYYY(
+  const formatted = formatReleaseDateDDMMYYYY(
     device.announced_date || device.specs?.summary?.announced_date || "",
     device.released_date ?? device.specs?.summary?.released_date ?? "",
     device.specs?.summary?.status_raw ?? "",
-    device.release_year
-  );
+    0
+  ) || device.releaseDate || (isValidReleaseYear(device.release_year) ? String(device.release_year) : "");
   const dmy = formatted.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (dmy) {
     const day = Number.parseInt(dmy[1], 10);
@@ -2314,9 +2388,15 @@ function releaseDateToSortableInt(device) {
     const year = Number.parseInt(dmy[3], 10);
     return year * 1e4 + month * 100 + day;
   }
+  const my = formatted.match(/^(\d{2})\/(\d{4})$/);
+  if (my) {
+    const month = Number.parseInt(my[1], 10);
+    const year = Number.parseInt(my[2], 10);
+    return year * 1e4 + month * 100;
+  }
   const yr = formatted.match(/^(\d{4})$/);
   if (yr) {
-    return Number.parseInt(yr[1], 10) * 1e4 + 101;
+    return Number.parseInt(yr[1], 10) * 1e4;
   }
   const ts = device.release_timestamp_ms && device.release_timestamp_ms > 0 ? device.release_timestamp_ms : parseExactReleaseTimestamp(
     device.announced_date,
@@ -2364,16 +2444,12 @@ function isCancelledUnannouncedPrototype(device) {
 }
 function buildSummaryDeviceDto(summary, options) {
   const tip = summary.tooltip || "";
-  const announcedMatch = tip.match(
-    /Announced\s+((?:[A-Za-z]+\s+\d{1,2},?\s+)?(?:199\d|20\d{2})|[A-Za-z]+\s+(?:199\d|20\d{2})|Q[1-4]\s+(?:199\d|20\d{2})|(?:199\d|20\d{2}))/i
-  );
-  const releasedMatch = tip.match(
-    /Released\s+((?:199\d|20\d{2})(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?|[A-Za-z]+\s+(?:199\d|20\d{2}))/i
-  );
-  const announcedDate = announcedMatch ? cleanText(announcedMatch[1]) : "";
-  const releasedDate = releasedMatch ? cleanText(releasedMatch[1]) : "";
-  const statusClause = releasedDate ? `Released ${releasedDate}` : "";
-  const releaseYear = parseReleaseYear(announcedDate, statusClause);
+  const announcedClause = tip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? "";
+  const releasedClause = tip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? "";
+  const announcedDate = parseAnnouncedDate(announcedClause);
+  const statusClause = releasedClause ? `Released ${cleanText(releasedClause)}` : "";
+  const releasedDate = parseReleasedDate(statusClause);
+  const releaseYear = parseReleaseYear(announcedClause, statusClause);
   const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
   const chipsetMatch = tip.match(/display,\s*([^,]+?)\s+chipset/i);
   const chipset = chipsetMatch ? cleanText(chipsetMatch[1]) : "";
@@ -2568,20 +2644,44 @@ async function resolveBrandPath(brand) {
 var MIN_RELEASE_YEAR = 2e3;
 var TTL_RAW_PAGE_SECONDS = 6 * 60 * 60;
 var EXPECTED_CARDS_PER_PAGE = 40;
-function extractYearFromTooltip(tooltip) {
-  if (!tooltip) return null;
+function extractTooltipDateClauses(tooltip) {
+  if (!tooltip) return { announcedClause: "", releasedClause: "" };
+  const announcedClause = tooltip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1]?.trim() ?? "";
+  const releasedClause = tooltip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1]?.trim() ?? "";
+  return { announcedClause, releasedClause };
+}
+function extractYearFromClause(clause) {
+  if (!clause) return null;
   const maxYear = (/* @__PURE__ */ new Date()).getUTCFullYear();
-  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+(?:\d{1,2},?\s+)?|Q[1-4]\s+)?(199\d|20\d{2})\b/i);
-  if (announcedMatch) {
-    const yr = Number.parseInt(announcedMatch[1], 10);
-    if (yr >= 1990 && yr <= maxYear) return yr;
-  }
-  const statusMatch = tooltip.match(/\b(?:released|exp\.\s*release)\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (statusMatch) {
-    const yr = Number.parseInt(statusMatch[1], 10);
-    if (yr >= 1990 && yr <= maxYear) return yr;
+  const patterns = [
+    /\b(199\d|20\d{2})\s*,?\s*[A-Za-z]+\s*,?\s*\d{1,2}\b/gi,
+    /\b\d{1,2}\s*,?\s*[A-Za-z]+\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b[A-Za-z]+\s+\d{1,2}\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b(199\d|20\d{2})\s*,?\s*[A-Za-z]+\b/gi,
+    /\b[A-Za-z]+\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b(?:Q[1-4]\s+)?(199\d|20\d{2})\b/gi
+  ];
+  for (const re of patterns) {
+    for (const m of clause.matchAll(re)) {
+      const yr = Number.parseInt(m[1], 10);
+      if (yr >= 1990 && yr <= maxYear) return yr;
+    }
   }
   return null;
+}
+function extractYearFromTooltip(tooltip) {
+  if (!tooltip) return null;
+  const { announcedClause, releasedClause } = extractTooltipDateClauses(tooltip);
+  return extractYearFromClause(releasedClause) ?? extractYearFromClause(announcedClause);
+}
+function extractTimestampFromTooltip(tooltip) {
+  if (!tooltip) return 0;
+  const { announcedClause, releasedClause } = extractTooltipDateClauses(tooltip);
+  return parseExactReleaseTimestamp(
+    announcedClause,
+    releasedClause,
+    releasedClause ? `Released ${releasedClause}` : ""
+  ).timestampMs;
 }
 function buildPageUrl(basePath, page, pageTemplate) {
   const cleanBase = basePath.trim().replace(/^\/+/, "");
@@ -2772,10 +2872,8 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
       }
     }
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
-    const sorted = items.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
-      const ya = a.year ?? 0;
-      const yb = b.year ?? 0;
-      if (ya !== yb) return yb - ya;
+    const sorted = items.map((item, idx) => ({ item, idx, ts: extractTimestampFromTooltip(item.tooltip) })).sort((a, b) => {
+      if (a.ts !== b.ts) return b.ts - a.ts;
       return a.idx - b.idx;
     }).map((e) => e.item);
     const hasNextPage2 = rawPage.hasNextPage && !rawPage.reachedPre2000;
@@ -2837,10 +2935,8 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
     }
     upstreamPage++;
   }
-  const sortedCollected = collected.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
-    const ya = a.year ?? 0;
-    const yb = b.year ?? 0;
-    if (ya !== yb) return yb - ya;
+  const sortedCollected = collected.map((item, idx) => ({ item, idx, ts: extractTimestampFromTooltip(item.tooltip) })).sort((a, b) => {
+    if (a.ts !== b.ts) return b.ts - a.ts;
     return a.idx - b.idx;
   }).map((e) => e.item);
   const start = (safePage - 1) * pageSize;
@@ -3205,7 +3301,10 @@ function scheduleBrandEnrichment(brandSlug, page, snapshotItems) {
         const cacheKey = `brand:${brandSlug}:p${page}`;
         const existing = cacheService.get(cacheKey)?.value;
         if (existing && Array.isArray(existing.items)) {
-          const mergedItems = existing.items.map((item) => updates.get(item.slug) ?? item);
+          const mergedItems = existing.items.map((item) => withFormattedListingFields(updates.get(item.slug) ?? item)).map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
+            if (a.sortDate !== b.sortDate) return b.sortDate - a.sortDate;
+            return a.idx - b.idx;
+          }).map((e) => e.d);
           cacheService.set(
             cacheKey,
             { ...existing, items: mergedItems },
@@ -3338,17 +3437,18 @@ async function getLatestDevices(countryCode, type = "all") {
           sourceOrder.set(item.slug, index);
         }
       });
+      const tooltipTs = (tooltip) => {
+        const announcedClause = tooltip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? "";
+        const releasedClause = tooltip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1] ?? "";
+        return parseExactReleaseTimestamp(
+          announcedClause,
+          releasedClause,
+          releasedClause ? `Released ${releasedClause}` : ""
+        ).timestampMs;
+      };
       const sortedCandidates = [...filteredRaw].sort((a, b) => {
-        const ta = parseExactReleaseTimestamp(
-          a.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? "",
-          "",
-          a.tooltip
-        ).timestampMs;
-        const tb = parseExactReleaseTimestamp(
-          b.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? "",
-          "",
-          b.tooltip
-        ).timestampMs;
+        const ta = tooltipTs(a.tooltip);
+        const tb = tooltipTs(b.tooltip);
         const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
         const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
         if (sb !== sa) return sb - sa;
@@ -3361,8 +3461,9 @@ async function getLatestDevices(countryCode, type = "all") {
         instantPool.push(...cachedPhones, ...cachedTablets);
       }
       let valid = sortAndFilterLatest(instantPool, type, sourceOrder);
-      if (valid.length < 5) {
-        const quickBatch = sortedCandidates.slice(0, 8);
+      const topExactDateCount = valid.slice(0, 10).filter((d) => Boolean(d.releaseDate && EXACT_DATE_RE.test(d.releaseDate))).length;
+      if (valid.length < 5 || topExactDateCount < 5) {
+        const quickBatch = sortedCandidates.slice(0, 10);
         const settled = await Promise.allSettled(
           quickBatch.map((item) => enrichLatestCandidate(item))
         );

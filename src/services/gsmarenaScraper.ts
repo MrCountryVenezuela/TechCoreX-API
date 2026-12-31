@@ -15,6 +15,7 @@ import {
   normalizeHighResImageUrl,
   parseBoxContentsFromReviewHtml,
   parseDeviceDetailHtml,
+  parseExactReleaseTimestamp,
   pickBestSrcsetUrl,
 } from './specParser.js';
 
@@ -195,21 +196,53 @@ const MIN_RELEASE_YEAR = 2000;
 const TTL_RAW_PAGE_SECONDS = 6 * 60 * 60; // 6 hours for raw parent pages
 const EXPECTED_CARDS_PER_PAGE = 40;
 
-function extractYearFromTooltip(tooltip: string): number | null {
-  if (!tooltip) return null;
+function extractTooltipDateClauses(tooltip: string): {
+  announcedClause: string;
+  releasedClause: string;
+} {
+  if (!tooltip) return { announcedClause: '', releasedClause: '' };
+  const announcedClause =
+    tooltip.match(/\bAnnounced\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1]?.trim() ?? '';
+  const releasedClause =
+    tooltip.match(/\b(?:Released|Exp\.\s*release)\s+([^.;]+?)(?:\s+Features\b|[.;]|$)/i)?.[1]?.trim() ?? '';
+  return { announcedClause, releasedClause };
+}
+
+function extractYearFromClause(clause: string): number | null {
+  if (!clause) return null;
   const maxYear = new Date().getUTCFullYear();
-  // Extract STRICTLY from Announced / Released clauses, never from the model name (e.g. "Alcatel 2040").
-  const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+(?:\d{1,2},?\s+)?|Q[1-4]\s+)?(199\d|20\d{2})\b/i);
-  if (announcedMatch) {
-    const yr = Number.parseInt(announcedMatch[1], 10);
-    if (yr >= 1990 && yr <= maxYear) return yr;
-  }
-  const statusMatch = tooltip.match(/\b(?:released|exp\.\s*release)\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
-  if (statusMatch) {
-    const yr = Number.parseInt(statusMatch[1], 10);
-    if (yr >= 1990 && yr <= maxYear) return yr;
+  const patterns = [
+    /\b(199\d|20\d{2})\s*,?\s*[A-Za-z]+\s*,?\s*\d{1,2}\b/gi,
+    /\b\d{1,2}\s*,?\s*[A-Za-z]+\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b[A-Za-z]+\s+\d{1,2}\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b(199\d|20\d{2})\s*,?\s*[A-Za-z]+\b/gi,
+    /\b[A-Za-z]+\s*,?\s*(199\d|20\d{2})\b/gi,
+    /\b(?:Q[1-4]\s+)?(199\d|20\d{2})\b/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of clause.matchAll(re)) {
+      const yr = Number.parseInt(m[1], 10);
+      if (yr >= 1990 && yr <= maxYear) return yr;
+    }
   }
   return null;
+}
+
+function extractYearFromTooltip(tooltip: string): number | null {
+  if (!tooltip) return null;
+  // Extract STRICTLY from Announced / Released clauses, never from the model name (e.g. "Alcatel 2040").
+  const { announcedClause, releasedClause } = extractTooltipDateClauses(tooltip);
+  return extractYearFromClause(releasedClause) ?? extractYearFromClause(announcedClause);
+}
+
+function extractTimestampFromTooltip(tooltip: string): number {
+  if (!tooltip) return 0;
+  const { announcedClause, releasedClause } = extractTooltipDateClauses(tooltip);
+  return parseExactReleaseTimestamp(
+    announcedClause,
+    releasedClause,
+    releasedClause ? `Released ${releasedClause}` : '',
+  ).timestampMs;
 }
 
 function buildPageUrl(basePath: string, page: number, pageTemplate?: string): string {
@@ -497,13 +530,11 @@ export async function fetchBrandListing(
       }
     }
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
-    // Order dated items newest -> oldest; push undated items (null year) strictly to the bottom.
+    // Order dated items newest -> oldest by exact timestamp; push undated items strictly to the bottom.
     const sorted = items
-      .map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) }))
+      .map((item, idx) => ({ item, idx, ts: extractTimestampFromTooltip(item.tooltip) }))
       .sort((a, b) => {
-        const ya = a.year ?? 0;
-        const yb = b.year ?? 0;
-        if (ya !== yb) return yb - ya;
+        if (a.ts !== b.ts) return b.ts - a.ts;
         return a.idx - b.idx;
       })
       .map((e) => e.item);
@@ -579,13 +610,11 @@ export async function fetchBrandListing(
     upstreamPage++;
   }
 
-  // Order dated items newest -> oldest; push undated items strictly to the bottom.
+  // Order dated items newest -> oldest by exact timestamp; push undated items strictly to the bottom.
   const sortedCollected = collected
-    .map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) }))
+    .map((item, idx) => ({ item, idx, ts: extractTimestampFromTooltip(item.tooltip) }))
     .sort((a, b) => {
-      const ya = a.year ?? 0;
-      const yb = b.year ?? 0;
-      if (ya !== yb) return yb - ya;
+      if (a.ts !== b.ts) return b.ts - a.ts;
       return a.idx - b.idx;
     })
     .map((e) => e.item);
