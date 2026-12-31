@@ -885,7 +885,11 @@ function normalizeBoxItemsFromText(raw: string, isProse = false): string[] {
  */
 export function extractReviewPath(specHtml: string): string | null {
   const $ = loadHtml(specHtml);
-  const href = cleanText($('li.article-info-meta-link-review a').first().attr('href'));
+  const href = cleanText(
+    $('li.article-info-meta-link-review a, .article-info-meta a[href*="-review-"]')
+      .first()
+      .attr('href'),
+  );
   return href ? href.replace(/^\/+/, '') : null;
 }
 

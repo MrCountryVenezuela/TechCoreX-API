@@ -13,7 +13,7 @@ var RAW_BRANDS = [
     accentHex: "#0EA5E9",
     cameraStyle: 0,
     countryOrigin: "FR",
-    defaultCount: 1,
+    defaultCount: 414,
     gsmarenaPath: "alcatel-phones-5.php",
     gsmarenaMakerName: "alcatel",
     stripPrefixPattern: /^alcatel\s+/i
@@ -24,7 +24,7 @@ var RAW_BRANDS = [
     accentHex: "#94A3B8",
     cameraStyle: 0,
     countryOrigin: "US",
-    defaultCount: 3,
+    defaultCount: 154,
     gsmarenaPath: "apple-phones-48.php",
     gsmarenaMakerName: "apple",
     stripPrefixPattern: /^apple\s+/i
@@ -35,7 +35,7 @@ var RAW_BRANDS = [
     accentHex: "#3B82F6",
     cameraStyle: 3,
     countryOrigin: "TW",
-    defaultCount: 2,
+    defaultCount: 208,
     gsmarenaPath: "asus-phones-46.php",
     gsmarenaMakerName: "asus",
     stripPrefixPattern: /^asus\s+/i
@@ -46,7 +46,7 @@ var RAW_BRANDS = [
     accentHex: "#64748B",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 141,
     gsmarenaPath: "blackview-phones-116.php",
     gsmarenaMakerName: "blackview",
     stripPrefixPattern: /^blackview\s+/i
@@ -57,7 +57,7 @@ var RAW_BRANDS = [
     accentHex: "#2563EB",
     cameraStyle: 0,
     countryOrigin: "US",
-    defaultCount: 1,
+    defaultCount: 369,
     gsmarenaPath: "blu-phones-67.php",
     gsmarenaMakerName: "blu",
     stripPrefixPattern: /^blu\s+/i
@@ -68,7 +68,7 @@ var RAW_BRANDS = [
     accentHex: "#F59E0B",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 162,
     gsmarenaPath: "doogee-phones-129.php",
     gsmarenaMakerName: "doogee",
     stripPrefixPattern: /^doogee\s+/i
@@ -79,7 +79,7 @@ var RAW_BRANDS = [
     accentHex: "#22C55E",
     cameraStyle: 0,
     countryOrigin: "NL",
-    defaultCount: 1,
+    defaultCount: 6,
     gsmarenaPath: "fairphone-phones-127.php",
     gsmarenaMakerName: "fairphone",
     stripPrefixPattern: /^fairphone\s+(?=\d)/i
@@ -90,7 +90,7 @@ var RAW_BRANDS = [
     accentHex: "#38BDF8",
     cameraStyle: 2,
     countryOrigin: "US",
-    defaultCount: 2,
+    defaultCount: 46,
     gsmarenaPath: "google-phones-107.php",
     gsmarenaMakerName: "google",
     stripPrefixPattern: /^google\s+/i
@@ -101,7 +101,7 @@ var RAW_BRANDS = [
     accentHex: "#38BDF8",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 365,
     gsmarenaPath: "honor-phones-121.php",
     gsmarenaMakerName: "honor",
     stripPrefixPattern: /^honor\s+/i
@@ -112,7 +112,7 @@ var RAW_BRANDS = [
     accentHex: "#14B8A6",
     cameraStyle: 3,
     countryOrigin: "TW",
-    defaultCount: 1,
+    defaultCount: 297,
     gsmarenaPath: "htc-phones-45.php",
     gsmarenaMakerName: "htc",
     stripPrefixPattern: /^htc\s+/i
@@ -123,7 +123,7 @@ var RAW_BRANDS = [
     accentHex: "#EF4444",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 560,
     gsmarenaPath: "huawei-phones-58.php",
     gsmarenaMakerName: "huawei",
     stripPrefixPattern: /^huawei\s+/i
@@ -134,7 +134,7 @@ var RAW_BRANDS = [
     accentHex: "#84CC16",
     cameraStyle: 0,
     countryOrigin: "HK",
-    defaultCount: 1,
+    defaultCount: 176,
     gsmarenaPath: "infinix-phones-119.php",
     gsmarenaMakerName: "infinix",
     stripPrefixPattern: /^infinix\s+/i
@@ -145,7 +145,7 @@ var RAW_BRANDS = [
     accentHex: "#F59E0B",
     cameraStyle: 0,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 120,
     parentBrandSlug: "vivo",
     gsmarenaPath: "vivo-phones-98.php",
     gsmarenaMakerName: "vivo",
@@ -158,7 +158,7 @@ var RAW_BRANDS = [
     accentHex: "#F43F5E",
     cameraStyle: 0,
     countryOrigin: "HK",
-    defaultCount: 1,
+    defaultCount: 77,
     gsmarenaPath: "itel-phones-131.php",
     gsmarenaMakerName: "itel",
     stripPrefixPattern: /^itel\s+/i
@@ -169,7 +169,7 @@ var RAW_BRANDS = [
     accentHex: "#F97316",
     cameraStyle: 1,
     countryOrigin: "IN",
-    defaultCount: 1,
+    defaultCount: 187,
     gsmarenaPath: "lava-phones-94.php",
     gsmarenaMakerName: "lava",
     stripPrefixPattern: /^lava\s+/i
@@ -180,7 +180,7 @@ var RAW_BRANDS = [
     accentHex: "#EF4444",
     cameraStyle: 0,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 268,
     gsmarenaPath: "lenovo-phones-73.php",
     gsmarenaMakerName: "lenovo",
     stripPrefixPattern: /^lenovo\s+/i
@@ -191,7 +191,7 @@ var RAW_BRANDS = [
     accentHex: "#EC4899",
     cameraStyle: 3,
     countryOrigin: "KR",
-    defaultCount: 1,
+    defaultCount: 667,
     gsmarenaPath: "lg-phones-20.php",
     gsmarenaMakerName: "lg",
     stripPrefixPattern: /^lg\s+/i
@@ -202,7 +202,7 @@ var RAW_BRANDS = [
     accentHex: "#06B6D4",
     cameraStyle: 3,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 87,
     gsmarenaPath: "meizu-phones-74.php",
     gsmarenaMakerName: "meizu",
     stripPrefixPattern: /^meizu\s+/i
@@ -213,7 +213,7 @@ var RAW_BRANDS = [
     accentHex: "#6366F1",
     cameraStyle: 0,
     countryOrigin: "IN",
-    defaultCount: 1,
+    defaultCount: 289,
     gsmarenaPath: "micromax-phones-66.php",
     gsmarenaMakerName: "micromax",
     stripPrefixPattern: /^micromax\s+/i
@@ -224,7 +224,7 @@ var RAW_BRANDS = [
     accentHex: "#6366F1",
     cameraStyle: 0,
     countryOrigin: "US",
-    defaultCount: 2,
+    defaultCount: 713,
     gsmarenaPath: "motorola-phones-4.php",
     gsmarenaMakerName: "motorola",
     stripPrefixPattern: /^motorola\s+/i
@@ -235,7 +235,7 @@ var RAW_BRANDS = [
     accentHex: "#2563EB",
     cameraStyle: 0,
     countryOrigin: "FI",
-    defaultCount: 1,
+    defaultCount: 599,
     gsmarenaPath: "nokia-phones-1.php",
     gsmarenaMakerName: "nokia",
     stripPrefixPattern: /^nokia\s+/i
@@ -246,7 +246,7 @@ var RAW_BRANDS = [
     accentHex: "#CBD5E1",
     cameraStyle: 2,
     countryOrigin: "GB",
-    defaultCount: 2,
+    defaultCount: 17,
     gsmarenaPath: "nothing-phones-128.php",
     gsmarenaMakerName: "nothing",
     stripPrefixPattern: /^nothing\s+/i
@@ -257,7 +257,7 @@ var RAW_BRANDS = [
     accentHex: "#EF4444",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 110,
     parentBrandSlug: "zte",
     gsmarenaPath: "zte-phones-62.php",
     gsmarenaMakerName: "zte",
@@ -271,7 +271,7 @@ var RAW_BRANDS = [
     accentHex: "#EF4444",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 120,
     gsmarenaPath: "oneplus-phones-95.php",
     gsmarenaMakerName: "oneplus",
     stripPrefixPattern: /^oneplus\s+/i
@@ -282,7 +282,7 @@ var RAW_BRANDS = [
     accentHex: "#10B981",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 440,
     gsmarenaPath: "oppo-phones-82.php",
     gsmarenaMakerName: "oppo",
     stripPrefixPattern: /^oppo\s+/i
@@ -293,7 +293,7 @@ var RAW_BRANDS = [
     accentHex: "#FACC15",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 100,
     parentBrandSlug: "xiaomi",
     gsmarenaPath: "xiaomi-phones-80.php",
     gsmarenaMakerName: "xiaomi",
@@ -306,7 +306,7 @@ var RAW_BRANDS = [
     accentHex: "#F59E0B",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 301,
     gsmarenaPath: "realme-phones-118.php",
     gsmarenaMakerName: "realme",
     stripPrefixPattern: /^realme\s+/i
@@ -317,7 +317,7 @@ var RAW_BRANDS = [
     accentHex: "#DC2626",
     cameraStyle: 3,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 45,
     parentBrandSlug: "zte",
     gsmarenaPath: "zte-phones-62.php",
     gsmarenaMakerName: "zte",
@@ -330,7 +330,7 @@ var RAW_BRANDS = [
     accentHex: "#F97316",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 220,
     parentBrandSlug: "xiaomi",
     gsmarenaPath: "xiaomi-phones-80.php",
     gsmarenaMakerName: "xiaomi",
@@ -343,7 +343,7 @@ var RAW_BRANDS = [
     accentHex: "#3B82F6",
     cameraStyle: 3,
     countryOrigin: "KR",
-    defaultCount: 3,
+    defaultCount: 1473,
     gsmarenaPath: "samsung-phones-9.php",
     gsmarenaMakerName: "samsung",
     stripPrefixPattern: /^samsung\s+/i
@@ -354,7 +354,7 @@ var RAW_BRANDS = [
     accentHex: "#EF4444",
     cameraStyle: 1,
     countryOrigin: "JP",
-    defaultCount: 1,
+    defaultCount: 84,
     gsmarenaPath: "sharp-phones-23.php",
     gsmarenaMakerName: "sharp",
     stripPrefixPattern: /^sharp\s+/i
@@ -365,7 +365,7 @@ var RAW_BRANDS = [
     accentHex: "#818CF8",
     cameraStyle: 3,
     countryOrigin: "JP",
-    defaultCount: 1,
+    defaultCount: 164,
     gsmarenaPath: "sony-phones-7.php",
     gsmarenaMakerName: "sony",
     stripPrefixPattern: /^sony\s+/i
@@ -376,7 +376,7 @@ var RAW_BRANDS = [
     accentHex: "#0EA5E9",
     cameraStyle: 0,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 107,
     gsmarenaPath: "tcl-phones-123.php",
     gsmarenaMakerName: "tcl",
     stripPrefixPattern: /^tcl\s+/i
@@ -387,7 +387,7 @@ var RAW_BRANDS = [
     accentHex: "#3B82F6",
     cameraStyle: 1,
     countryOrigin: "HK",
-    defaultCount: 1,
+    defaultCount: 198,
     gsmarenaPath: "tecno-phones-120.php",
     gsmarenaMakerName: "tecno",
     stripPrefixPattern: /^tecno\s+/i
@@ -398,7 +398,7 @@ var RAW_BRANDS = [
     accentHex: "#F59E0B",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 155,
     gsmarenaPath: "ulefone-phones-124.php",
     gsmarenaMakerName: "ulefone",
     stripPrefixPattern: /^ulefone\s+/i
@@ -409,7 +409,7 @@ var RAW_BRANDS = [
     accentHex: "#3B82F6",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 520,
     gsmarenaPath: "vivo-phones-98.php",
     gsmarenaMakerName: "vivo",
     excludePattern: /\biqoo\b/i,
@@ -421,7 +421,7 @@ var RAW_BRANDS = [
     accentHex: "#F97316",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 2,
+    defaultCount: 245,
     gsmarenaPath: "xiaomi-phones-80.php",
     gsmarenaMakerName: "xiaomi",
     excludePattern: /\b(redmi|poco|pocophone|black\s*shark)\b/i,
@@ -433,7 +433,7 @@ var RAW_BRANDS = [
     accentHex: "#0EA5E9",
     cameraStyle: 1,
     countryOrigin: "CN",
-    defaultCount: 1,
+    defaultCount: 295,
     gsmarenaPath: "zte-phones-62.php",
     gsmarenaMakerName: "zte",
     excludePattern: /\b(nubia|red\s*magic)\b/i,
@@ -1292,8 +1292,19 @@ var UpstreamError = class extends Error {
   retryable;
 };
 var DEFAULT_TIMEOUT_MS = 6500;
-var DEFAULT_MAX_RETRIES = 2;
-var BASE_BACKOFF_MS = 600;
+var DEFAULT_MAX_RETRIES = 3;
+var BASE_BACKOFF_MS = 850;
+var DEFAULT_RATE_LIMIT_COOLDOWN_MS = 45e3;
+var rateLimitCooldownUntil = 0;
+function isRateLimited() {
+  return Date.now() < rateLimitCooldownUntil;
+}
+function noteRateLimit(cooldownMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS) {
+  const until = Date.now() + Math.max(5e3, cooldownMs);
+  if (until > rateLimitCooldownUntil) {
+    rateLimitCooldownUntil = until;
+  }
+}
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1325,6 +1336,7 @@ async function fetchHtml(url, options = {}) {
       const body = typeof response.data === "string" ? response.data : String(response.data ?? "");
       if (status >= 200 && status < 300) {
         if (isBlockedHtml(body)) {
+          noteRateLimit();
           lastError = new UpstreamError("Upstream anti-bot challenge detected", 429, retryOn429);
           if (retryOn429 && attempt < maxRetries) {
             await sleep(computeBackoffMs(attempt));
@@ -1338,10 +1350,12 @@ async function fetchHtml(url, options = {}) {
         throw new UpstreamError(`Resource not found upstream (${url})`, 404, false);
       }
       if (status === 429) {
+        const retryAfterHeader = response.headers["retry-after"];
+        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+        const cooldownMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? Math.min(12e4, retryAfterSec * 1e3 + 2e3) : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+        noteRateLimit(cooldownMs);
         lastError = new UpstreamError("Upstream rate limit exceeded (HTTP 429)", 429, retryOn429);
         if (retryOn429 && attempt < maxRetries) {
-          const retryAfterHeader = response.headers["retry-after"];
-          const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
           const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 5 ? retryAfterSec * 1e3 + 150 : computeBackoffMs(attempt);
           await sleep(waitMs);
           continue;
@@ -1382,6 +1396,27 @@ async function fetchHtml(url, options = {}) {
     }
   }
   throw lastError instanceof Error ? lastError : new UpstreamError("Failed to fetch upstream HTML", 502, false);
+}
+async function runWithConcurrency(items, concurrency, deadlineMs, worker) {
+  const results = new Array(items.length).fill(null);
+  const startedAt = Date.now();
+  let nextIndex = 0;
+  const runner = async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= items.length) return;
+      const remainingMs = deadlineMs - (Date.now() - startedAt);
+      if (remainingMs <= 350) return;
+      try {
+        results[idx] = await worker(items[idx], remainingMs);
+      } catch {
+        results[idx] = null;
+      }
+    }
+  };
+  const poolSize = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(Array.from({ length: poolSize }, () => runner()));
+  return results;
 }
 
 // src/services/specParser.ts
@@ -2047,7 +2082,9 @@ function normalizeBoxItemsFromText(raw, isProse = false) {
 }
 function extractReviewPath(specHtml) {
   const $ = loadHtml(specHtml);
-  const href = cleanText($("li.article-info-meta-link-review a").first().attr("href"));
+  const href = cleanText(
+    $('li.article-info-meta-link-review a, .article-info-meta a[href*="-review-"]').first().attr("href")
+  );
   return href ? href.replace(/^\/+/, "") : null;
 }
 function parseBoxContentsFromReviewHtml(reviewHtml) {
@@ -3020,7 +3057,7 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
   const cachedMakers = cacheService.get("gsmarena:makers")?.value;
   const cachedMatch = lookupMakerInfo(cachedMakers, brand);
   let basePath = cachedMatch?.path ?? brand.gsmarenaPath;
-  let expectedDeviceCount = cachedMatch?.deviceCount ?? 0;
+  let expectedDeviceCount = cachedMatch?.deviceCount ?? brand.defaultCount;
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
   if (!needsFiltering) {
     const page1Cached = safePage > 1 ? cacheService.get(`raw-maker:${brand.gsmarenaMakerName.toLowerCase()}:p1`)?.value?.pageTemplate : void 0;
@@ -3149,23 +3186,27 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
   };
 }
 var TABLET_MAKER_SLUGS = [
+  "honor",
   "apple",
   "samsung",
   "xiaomi",
   "lenovo",
   "huawei",
-  "honor",
   "oppo"
 ];
 var LATEST_PHONE_MAKER_SLUGS = [
+  "honor",
+  "samsung",
+  "apple",
+  "xiaomi",
+  "oppo"
+];
+var LATEST_ALL_MAKER_SLUGS = [
+  "honor",
   "apple",
   "samsung",
   "xiaomi",
-  "honor",
-  "oppo",
-  "vivo",
-  "realme",
-  "nothing"
+  "oppo"
 ];
 async function fetchLatestListing(type = "all") {
   const seen = /* @__PURE__ */ new Set();
@@ -3179,7 +3220,7 @@ async function fetchLatestListing(type = "all") {
       }
     }
   };
-  const targetSlugs = type === "tablet" ? TABLET_MAKER_SLUGS : type === "phone" ? LATEST_PHONE_MAKER_SLUGS : [.../* @__PURE__ */ new Set([...LATEST_PHONE_MAKER_SLUGS, ...TABLET_MAKER_SLUGS])];
+  const targetSlugs = type === "tablet" ? TABLET_MAKER_SLUGS : type === "phone" ? LATEST_PHONE_MAKER_SLUGS : LATEST_ALL_MAKER_SLUGS;
   const tasks = [];
   tasks.push(
     (async () => {
@@ -3328,12 +3369,13 @@ async function fetchDeviceBySlug(slug, options) {
       const newsCandidate = extractLinkedNewsArticleCandidate(html, target.year, target.month);
       if (newsCandidate.exactDateDDMMYYYY) {
         resolvedDay = newsCandidate.exactDateDDMMYYYY;
-      } else if (newsCandidate.articlePath && !options?.skipReviewFetch) {
+      } else if (newsCandidate.articlePath && !options?.skipReviewFetch && !isRateLimited()) {
         try {
           const articleHtml = await fetchHtml(`${BASE_URL}/${newsCandidate.articlePath}`, {
             referer: `${BASE_URL}/${sourcePath}`,
             timeoutMs: 2500,
-            maxRetries: 0
+            maxRetries: 0,
+            retryOn429: false
           });
           resolvedDay = extractSameMonthDayFromArticleHtml(articleHtml, target.year, target.month) ?? void 0;
         } catch {
@@ -3350,14 +3392,15 @@ async function fetchDeviceBySlug(slug, options) {
       }
     }
   }
-  if (!options?.skipReviewFetch && parsed.specs && parsed.specs.extras.box_contents_items.length === 0) {
+  if (!options?.skipReviewFetch && !isRateLimited() && parsed.specs && parsed.specs.extras.box_contents_items.length === 0) {
     const reviewPath = extractReviewPath(html);
     if (reviewPath) {
       try {
         const reviewHtml = await fetchHtml(`${BASE_URL}/${reviewPath}`, {
           referer: `${BASE_URL}/${sourcePath}`,
           timeoutMs: 3500,
-          maxRetries: 0
+          maxRetries: 0,
+          retryOn429: false
         });
         const boxItems = parseBoxContentsFromReviewHtml(reviewHtml);
         if (boxItems.length > 0) {
@@ -3375,10 +3418,10 @@ async function fetchDeviceBySlug(slug, options) {
 
 // src/services/deviceService.ts
 var PAGE_SIZE = 20;
-var ENRICH_BATCH_CONCURRENCY = 5;
-var ENRICH_DEVICE_TIMEOUT_MS = 2500;
-var LATEST_ENRICH_TIMEOUT_MS = 4e3;
-var enrichmentInFlight = /* @__PURE__ */ new Set();
+var ENRICH_DEVICE_TIMEOUT_MS = 2400;
+var LATEST_ENRICH_TIMEOUT_MS = 3e3;
+var BRAND_PAGE1_ENRICH_LIMIT = 4;
+var BRAND_PAGE1_ENRICH_DEADLINE_MS = 2200;
 function applyRegionalNote(device, countryCode) {
   const note = resolveRegionalNote(countryCode);
   if (device.regional_variant_note === note) return device;
@@ -3441,13 +3484,52 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
           d.display_size_inches
         )
       );
-      const sorted = filtered.map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
+      const baseSorted = filtered.map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
         if (a.sortDate !== b.sortDate) {
           return b.sortDate - a.sortDate;
         }
         return a.idx - b.idx;
-      }).map((e) => e.d);
-      const items = sorted.map((d) => withFormattedListingFields(d));
+      }).map((e) => withFormattedListingFields(e.d));
+      let items = baseSorted;
+      if (safePage === 1 && !isRateLimited()) {
+        const targets = baseSorted.filter(needsListingEnrichment).slice(0, BRAND_PAGE1_ENRICH_LIMIT);
+        if (targets.length > 0) {
+          const enrichedResults = await runWithConcurrency(
+            targets,
+            2,
+            BRAND_PAGE1_ENRICH_DEADLINE_MS,
+            async (target, remainingMs) => {
+              if (isRateLimited()) return null;
+              const cachedDetail = cacheService.get(`device:${target.slug}`) ?? cacheService.get(`latest-detail:${target.slug}`);
+              if (cachedDetail) {
+                return withFormattedListingFields(cachedDetail.value);
+              }
+              const detailed = await fetchDeviceBySlug(target.slug, {
+                hintBrandSlug: brand.slug,
+                timeoutMs: Math.min(ENRICH_DEVICE_TIMEOUT_MS, Math.max(800, remainingMs - 150)),
+                skipReviewFetch: true,
+                maxRetries: 0,
+                retryOn429: false
+              });
+              const formatted = withFormattedListingFields(detailed);
+              cacheService.set(`latest-detail:${target.slug}`, formatted, TTL_DEVICE_SECONDS);
+              return formatted;
+            }
+          );
+          const updates = /* @__PURE__ */ new Map();
+          for (const enriched of enrichedResults) {
+            if (enriched) updates.set(enriched.slug, enriched);
+          }
+          if (updates.size > 0) {
+            items = baseSorted.map((item) => withFormattedListingFields(updates.get(item.slug) ?? item)).map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
+              if (a.sortDate !== b.sortDate) {
+                return b.sortDate - a.sortDate;
+              }
+              return a.idx - b.idx;
+            }).map((e) => e.d);
+          }
+        }
+      }
       const currentPage = listing.currentPage || listing.page || safePage;
       const hasNextPage = listing.hasNextPage;
       const totalPages = Math.max(1, listing.totalPages, currentPage + (hasNextPage ? 1 : 0));
@@ -3458,7 +3540,6 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
         hasNextPage,
         totalPages
       };
-      scheduleBrandEnrichment(brand.slug, safePage, items);
       return payload;
     },
     {
@@ -3484,66 +3565,7 @@ function needsListingEnrichment(device) {
   const hasFullDate = hasExactReleaseDay(device);
   return !hasDisplay || !hasBattery || !hasFullDate;
 }
-function scheduleBrandEnrichment(brandSlug, page, snapshotItems) {
-  const taskKey = `enrich:brand:${brandSlug}:p${page}`;
-  if (enrichmentInFlight.has(taskKey)) return;
-  const missing = snapshotItems.filter(needsListingEnrichment);
-  if (missing.length === 0) return;
-  enrichmentInFlight.add(taskKey);
-  void (async () => {
-    try {
-      let rateLimited = false;
-      const updates = /* @__PURE__ */ new Map();
-      for (let i = 0; i < missing.length && !rateLimited; i += ENRICH_BATCH_CONCURRENCY) {
-        const batch = missing.slice(i, i + ENRICH_BATCH_CONCURRENCY);
-        const settled = await Promise.allSettled(
-          batch.map(async (target) => {
-            const cachedDetail = cacheService.get(`device:${target.slug}`) ?? cacheService.get(`latest-detail:${target.slug}`);
-            if (cachedDetail) {
-              return withFormattedListingFields(cachedDetail.value);
-            }
-            const detailed = await fetchDeviceBySlug(target.slug, {
-              hintBrandSlug: brandSlug,
-              timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
-              skipReviewFetch: true,
-              maxRetries: 0,
-              retryOn429: false
-            });
-            const formatted = withFormattedListingFields(detailed);
-            cacheService.set(`latest-detail:${target.slug}`, formatted, TTL_DEVICE_SECONDS);
-            return formatted;
-          })
-        );
-        for (const outcome of settled) {
-          if (outcome.status === "fulfilled") {
-            updates.set(outcome.value.slug, outcome.value);
-          } else if (outcome.reason instanceof UpstreamError && outcome.reason.statusCode === 429) {
-            rateLimited = true;
-          }
-        }
-      }
-      if (updates.size > 0) {
-        const cacheKey = `brand:${brandSlug}:p${page}`;
-        const existing = cacheService.get(cacheKey)?.value;
-        if (existing && Array.isArray(existing.items)) {
-          const mergedItems = existing.items.map((item) => withFormattedListingFields(updates.get(item.slug) ?? item)).map((d, idx) => ({ d, idx, sortDate: releaseDateToSortableInt(d) })).sort((a, b) => {
-            if (a.sortDate !== b.sortDate) return b.sortDate - a.sortDate;
-            return a.idx - b.idx;
-          }).map((e) => e.d);
-          cacheService.set(
-            cacheKey,
-            { ...existing, items: mergedItems },
-            TTL_LIST_SECONDS
-          );
-        }
-      }
-    } catch {
-    } finally {
-      enrichmentInFlight.delete(taskKey);
-    }
-  })();
-}
-async function enrichLatestCandidate(summary) {
+async function enrichLatestCandidate(summary, timeoutMs = LATEST_ENRICH_TIMEOUT_MS) {
   const fullCached = cacheService.get(`device:${summary.slug}`);
   if (fullCached) {
     return { ...fullCached.value, is_latest: true };
@@ -3552,10 +3574,13 @@ async function enrichLatestCandidate(summary) {
   if (lightCached) {
     return { ...lightCached.value, is_latest: true };
   }
+  if (isRateLimited()) {
+    return withFormattedListingFields(buildSummaryDeviceDto(summary, { isLatest: true }));
+  }
   try {
     const detailed = await fetchDeviceBySlug(summary.slug, {
       hintBrandSlug: summary.brandSlug,
-      timeoutMs: LATEST_ENRICH_TIMEOUT_MS,
+      timeoutMs,
       skipReviewFetch: true,
       maxRetries: 0,
       retryOn429: false
@@ -3601,55 +3626,6 @@ function sortAndFilterLatest(devices, type, sourceOrder, homepageLatestSlugs) {
   const undatedHomepage = allEntries.filter((entry) => entry.sortDate === 0 && entry.isFromHomepage).sort((a, b) => a.sourceIdx - b.sourceIdx);
   const datedLimit = Math.max(0, 24 - undatedHomepage.length);
   return [...dated.slice(0, datedLimit), ...undatedHomepage].map((entry) => entry.device);
-}
-function scheduleLatestEnrichment(type, candidates, sourceOrder, homepageLatestSlugs) {
-  const taskKey = `enrich:latest:${type}`;
-  if (enrichmentInFlight.has(taskKey)) return;
-  const missing = candidates.filter(
-    (s) => !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
-  ).slice(0, 24);
-  if (missing.length === 0) return;
-  enrichmentInFlight.add(taskKey);
-  void (async () => {
-    try {
-      let rateLimited = false;
-      for (let i = 0; i < missing.length && !rateLimited; i += ENRICH_BATCH_CONCURRENCY) {
-        const batch = missing.slice(i, i + ENRICH_BATCH_CONCURRENCY);
-        const settled = await Promise.allSettled(
-          batch.map(
-            (item) => fetchDeviceBySlug(item.slug, {
-              hintBrandSlug: item.brandSlug,
-              timeoutMs: ENRICH_DEVICE_TIMEOUT_MS,
-              skipReviewFetch: true,
-              maxRetries: 0,
-              retryOn429: false
-            }).then((detailed) => {
-              const flagged = withFormattedListingFields({ ...detailed, is_latest: true });
-              cacheService.set(`latest-detail:${item.slug}`, flagged, TTL_DEVICE_SECONDS);
-              return flagged;
-            })
-          )
-        );
-        for (const outcome of settled) {
-          if (outcome.status === "rejected" && outcome.reason instanceof UpstreamError && outcome.reason.statusCode === 429) {
-            rateLimited = true;
-          }
-        }
-      }
-      const refreshed = sortAndFilterLatest(
-        mapSummariesInstant(candidates, { isLatest: true }),
-        type,
-        sourceOrder,
-        homepageLatestSlugs
-      );
-      if (refreshed.length > 0) {
-        cacheService.set(`latest:${type}`, refreshed, TTL_LIST_SECONDS);
-      }
-    } catch {
-    } finally {
-      enrichmentInFlight.delete(taskKey);
-    }
-  })();
 }
 async function getLatestDevices(countryCode, type = "all") {
   const cacheKey = `latest:${type}`;
@@ -3704,26 +3680,20 @@ async function getLatestDevices(countryCode, type = "all") {
       const makerTabletMissing = sortedCandidates.filter(
         (s) => !s.fromHomepageLatest && s.deviceType === "tablet" && !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
       );
-      const makerPhoneMissing = sortedCandidates.filter(
-        (s) => !s.fromHomepageLatest && s.deviceType !== "tablet" && !cacheService.get(`device:${s.slug}`) && !cacheService.get(`latest-detail:${s.slug}`)
-      );
-      const quickBatch = [...homepageMissing, ...makerTabletMissing.slice(0, 4), ...makerPhoneMissing].slice(0, 24);
+      const quickBatch = [...homepageMissing.slice(0, 12), ...makerTabletMissing.slice(0, 4)];
       const enrichedQuick = [];
-      if (quickBatch.length > 0) {
-        const batchSize = 4;
-        let rateLimited = false;
-        for (let i = 0; i < quickBatch.length && !rateLimited; i += batchSize) {
-          const batch = quickBatch.slice(i, i + batchSize);
-          const settled = await Promise.allSettled(
-            batch.map((item) => enrichLatestCandidate(item))
-          );
-          for (const outcome of settled) {
-            if (outcome.status === "fulfilled") {
-              enrichedQuick.push(outcome.value);
-            } else if (outcome.reason instanceof UpstreamError && outcome.reason.statusCode === 429) {
-              rateLimited = true;
-            }
+      if (quickBatch.length > 0 && !isRateLimited()) {
+        const results = await runWithConcurrency(
+          quickBatch,
+          3,
+          5500,
+          async (item, remainingMs) => {
+            if (isRateLimited()) return null;
+            return enrichLatestCandidate(item, Math.min(LATEST_ENRICH_TIMEOUT_MS, Math.max(900, remainingMs - 150)));
           }
+        );
+        for (const item of results) {
+          if (item) enrichedQuick.push(item);
         }
       }
       const valid = sortAndFilterLatest(
@@ -3732,7 +3702,6 @@ async function getLatestDevices(countryCode, type = "all") {
         sourceOrder,
         homepageLatestSlugs
       );
-      scheduleLatestEnrichment(type, sortedCandidates, sourceOrder, homepageLatestSlugs);
       return valid;
     },
     { shouldCache: (items) => items.length > 0, swr: true }

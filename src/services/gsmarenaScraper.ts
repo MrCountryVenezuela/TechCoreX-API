@@ -10,7 +10,7 @@ import {
 import { detectDeviceType, isExcludedDevice } from '../config/deviceFilter.js';
 import type { DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
-import { fetchHtml, UpstreamError } from './httpClient.js';
+import { fetchHtml, isRateLimited, UpstreamError } from './httpClient.js';
 import {
   BOX_CONTENTS_UNSPECIFIED,
   extractLinkedNewsArticleCandidate,
@@ -496,7 +496,7 @@ export async function fetchBrandListing(
   const cachedMakers = cacheService.get<Record<string, MakerInfo>>('gsmarena:makers')?.value;
   const cachedMatch = lookupMakerInfo(cachedMakers, brand);
   let basePath = cachedMatch?.path ?? brand.gsmarenaPath;
-  let expectedDeviceCount = cachedMatch?.deviceCount ?? 0;
+  let expectedDeviceCount = cachedMatch?.deviceCount ?? brand.defaultCount;
 
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
 
@@ -661,24 +661,29 @@ export async function fetchBrandListing(
 export type LatestTypeFilter = 'all' | 'phone' | 'tablet';
 
 const TABLET_MAKER_SLUGS = [
+  'honor',
   'apple',
   'samsung',
   'xiaomi',
   'lenovo',
   'huawei',
-  'honor',
   'oppo',
 ];
 
 const LATEST_PHONE_MAKER_SLUGS = [
+  'honor',
+  'samsung',
+  'apple',
+  'xiaomi',
+  'oppo',
+];
+
+const LATEST_ALL_MAKER_SLUGS = [
+  'honor',
   'apple',
   'samsung',
   'xiaomi',
-  'honor',
   'oppo',
-  'vivo',
-  'realme',
-  'nothing',
 ];
 
 /**
@@ -706,7 +711,7 @@ export async function fetchLatestListing(
       ? TABLET_MAKER_SLUGS
       : type === 'phone'
         ? LATEST_PHONE_MAKER_SLUGS
-        : [...new Set([...LATEST_PHONE_MAKER_SLUGS, ...TABLET_MAKER_SLUGS])];
+        : LATEST_ALL_MAKER_SLUGS;
 
   const tasks: Array<Promise<RawDeviceSummary[]>> = [];
 
@@ -903,12 +908,13 @@ export async function fetchDeviceBySlug(
       const newsCandidate = extractLinkedNewsArticleCandidate(html, target.year, target.month);
       if (newsCandidate.exactDateDDMMYYYY) {
         resolvedDay = newsCandidate.exactDateDDMMYYYY;
-      } else if (newsCandidate.articlePath && !options?.skipReviewFetch) {
+      } else if (newsCandidate.articlePath && !options?.skipReviewFetch && !isRateLimited()) {
         try {
           const articleHtml = await fetchHtml(`${BASE_URL}/${newsCandidate.articlePath}`, {
             referer: `${BASE_URL}/${sourcePath}`,
             timeoutMs: 2500,
             maxRetries: 0,
+            retryOn429: false,
           });
           resolvedDay =
             extractSameMonthDayFromArticleHtml(articleHtml, target.year, target.month) ?? undefined;
@@ -931,6 +937,7 @@ export async function fetchDeviceBySlug(
   // If the spec table didn't list box contents, check the linked GSMArena review unboxing section.
   if (
     !options?.skipReviewFetch &&
+    !isRateLimited() &&
     parsed.specs &&
     parsed.specs.extras.box_contents_items.length === 0
   ) {
@@ -941,6 +948,7 @@ export async function fetchDeviceBySlug(
           referer: `${BASE_URL}/${sourcePath}`,
           timeoutMs: 3500,
           maxRetries: 0,
+          retryOn429: false,
         });
         const boxItems = parseBoxContentsFromReviewHtml(reviewHtml);
         if (boxItems.length > 0) {

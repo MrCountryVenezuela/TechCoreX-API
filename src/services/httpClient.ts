@@ -20,8 +20,26 @@ export interface FetchHtmlOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 6500;
-const DEFAULT_MAX_RETRIES = 2;
-const BASE_BACKOFF_MS = 600;
+const DEFAULT_MAX_RETRIES = 3;
+const BASE_BACKOFF_MS = 850;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 45_000;
+
+let rateLimitCooldownUntil = 0;
+
+export function isRateLimited(): boolean {
+  return Date.now() < rateLimitCooldownUntil;
+}
+
+export function getRateLimitRemainingMs(): number {
+  return Math.max(0, rateLimitCooldownUntil - Date.now());
+}
+
+export function noteRateLimit(cooldownMs = DEFAULT_RATE_LIMIT_COOLDOWN_MS): void {
+  const until = Date.now() + Math.max(5_000, cooldownMs);
+  if (until > rateLimitCooldownUntil) {
+    rateLimitCooldownUntil = until;
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -68,6 +86,7 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
 
       if (status >= 200 && status < 300) {
         if (isBlockedHtml(body)) {
+          noteRateLimit();
           lastError = new UpstreamError('Upstream anti-bot challenge detected', 429, retryOn429);
           if (retryOn429 && attempt < maxRetries) {
             await sleep(computeBackoffMs(attempt));
@@ -83,10 +102,15 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
       }
 
       if (status === 429) {
+        const retryAfterHeader = response.headers['retry-after'];
+        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+        const cooldownMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(120_000, retryAfterSec * 1000 + 2_000)
+            : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+        noteRateLimit(cooldownMs);
         lastError = new UpstreamError('Upstream rate limit exceeded (HTTP 429)', 429, retryOn429);
         if (retryOn429 && attempt < maxRetries) {
-          const retryAfterHeader = response.headers['retry-after'];
-          const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
           const waitMs =
             Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 5
               ? retryAfterSec * 1000 + 150
