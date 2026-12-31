@@ -28,7 +28,7 @@ app.get('/', (c) => {
     endpoints: [
       'GET /api/v1/brands',
       'GET /api/v1/brands/:slug?page=1&country=US',
-      'GET /api/v1/latest?country=US',
+      'GET /api/v1/latest?type=all|phone|tablet&country=US',
       'GET /api/v1/search?q={query} (alias: ?query={query})',
       'GET /api/v1/devices/:slug?country=US',
       'GET /privacy (alias: GET /api/v1/privacy)',

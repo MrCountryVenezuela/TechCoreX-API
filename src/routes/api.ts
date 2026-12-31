@@ -12,6 +12,7 @@ import {
   getLatestDevices,
   searchDevices,
 } from '../services/deviceService.js';
+import type { LatestTypeFilter } from '../services/gsmarenaScraper.js';
 import type { ApiEnvelope, BrandDto, DeviceDto } from '../types/dto.js';
 
 export const apiRouter = new Hono();
@@ -68,7 +69,11 @@ apiRouter.get('/brands/:slug', async (c) => {
 
 apiRouter.get('/latest', async (c) => {
   const country = c.req.query('country');
-  const result = await getLatestDevices(country);
+  const rawType = (c.req.query('type') ?? 'all').trim().toLowerCase();
+  const type: LatestTypeFilter =
+    rawType === 'phone' || rawType === 'tablet' ? rawType : 'all';
+
+  const result = await getLatestDevices(country, type);
   c.header('Cache-Control', cdnCacheHeader(TTL_LIST_SECONDS, 86400));
   c.header('X-Cache', result.cacheStatus);
 

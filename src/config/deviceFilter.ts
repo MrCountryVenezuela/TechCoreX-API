@@ -113,9 +113,14 @@ export function detectDeviceType(rawName: string, tooltip = ''): DeviceTypeKey {
   if (tooltip && /\bandroid\s+tablet\b|\bipados\s+tablet\b|\btablet\b/i.test(tooltip)) {
     return 'tablet';
   }
-  // Screen size heuristic inside GSMArena listing tooltips (>= 7.9" non-foldable is typically a tablet).
+  // Screen size heuristic inside GSMArena listing tooltips (>= 8.2" non-foldable is typically a tablet).
   const sizeMatch = tooltip.match(/(\d+(?:\.\d+)?)[″"]\s*display/i);
-  if (sizeMatch && !/\b(fold|flip|razr|mate\s*x|magic\s*v|find\s*n|open|duo|tri)\b/i.test(rawName)) {
+  if (
+    sizeMatch &&
+    !/\b(fold\d*|flip\d*|razr\d*|mate\s*x\d*|magic\s*v\d*|find\s*n\d*|open|duo\d*|tri\d*|phantom\s*v)\b/i.test(
+      rawName,
+    )
+  ) {
     const inches = Number.parseFloat(sizeMatch[1]);
     if (Number.isFinite(inches) && inches >= 8.2) {
       return 'tablet';

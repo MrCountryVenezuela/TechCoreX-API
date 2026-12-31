@@ -16,9 +16,14 @@ import {
   fetchMakersDirectory,
   hrefToSlug,
   inferBrandSlugsFromQuery,
+  type LatestTypeFilter,
 } from './gsmarenaScraper.js';
 import { UpstreamError } from './httpClient.js';
-import { buildSummaryDeviceDto } from './specParser.js';
+import {
+  buildSummaryDeviceDto,
+  isValidLatestDevice,
+  parseExactReleaseTimestamp,
+} from './specParser.js';
 
 const PAGE_SIZE = 20;
 
@@ -125,15 +130,104 @@ export async function getDevicesByBrand(
   };
 }
 
-export async function getLatestDevices(countryCode?: string): Promise<CacheResult<DeviceDto[]>> {
+async function enrichLatestCandidate(summary: RawDeviceSummary): Promise<DeviceDto> {
+  const fullCached = cacheService.get<DeviceDto>(`device:${summary.slug}`);
+  if (fullCached) {
+    return { ...fullCached.value, is_latest: true };
+  }
+
+  const lightCached = cacheService.get<DeviceDto>(`latest-detail:${summary.slug}`);
+  if (lightCached) {
+    return { ...lightCached.value, is_latest: true };
+  }
+
+  try {
+    const detailed = await fetchDeviceBySlug(summary.slug, {
+      hintBrandSlug: summary.brandSlug,
+      timeoutMs: 4500,
+      skipReviewFetch: true,
+    });
+    const flagged = { ...detailed, is_latest: true };
+    cacheService.set(`latest-detail:${summary.slug}`, flagged, TTL_DEVICE_SECONDS);
+    return flagged;
+  } catch {
+    return buildSummaryDeviceDto(summary, { isLatest: true });
+  }
+}
+
+export async function getLatestDevices(
+  countryCode?: string,
+  type: LatestTypeFilter = 'all',
+): Promise<CacheResult<DeviceDto[]>> {
+  const cacheKey = `latest:${type}`;
   const result = await cacheService.getOrLoad<DeviceDto[]>(
-    'latest:all',
+    cacheKey,
     TTL_LIST_SECONDS,
     async () => {
-      const listing = await fetchLatestListing();
-      return mapSummariesInstant(listing.slice(0, 30), { isLatest: true }).filter(
-        (d) => !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
+      const rawCandidates = await fetchLatestListing(type);
+      const filteredRaw = rawCandidates.filter(
+        (s) =>
+          (type === 'all' || s.deviceType === type) &&
+          !isExcludedDevice(s.rawName, s.sourcePath, s.tooltip),
       );
+
+      // Preliminary sort by tooltip release timestamp descending so we enrich the ACTUAL newest devices.
+      const sortedCandidates = [...filteredRaw].sort((a, b) => {
+        const ta = parseExactReleaseTimestamp(
+          (a.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
+          '',
+          a.tooltip,
+        ).timestampMs;
+        const tb = parseExactReleaseTimestamp(
+          (b.tooltip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i)?.[1] ?? ''),
+          '',
+          b.tooltip,
+        ).timestampMs;
+        // Prioritize homepage devices (no tooltip) slightly ahead of unknown dates so they get enriched too.
+        const sa = ta > 0 ? ta : Number.MAX_SAFE_INTEGER - 1;
+        const sb = tb > 0 ? tb : Number.MAX_SAFE_INTEGER - 1;
+        return sb - sa;
+      });
+
+      // Enrich top 20 candidates in parallel (batches of 5 with tiny breathing room to avoid 429)
+      const toEnrich = sortedCandidates.slice(0, 20);
+      const enriched: DeviceDto[] = [];
+      const concurrency = 5;
+      for (let i = 0; i < toEnrich.length; i += concurrency) {
+        const batch = toEnrich.slice(i, i + concurrency);
+        const batchResults = await Promise.all(batch.map((item) => enrichLatestCandidate(item)));
+        enriched.push(...batchResults);
+      }
+
+      const valid = enriched.filter(
+        (d) =>
+          (type === 'all' || d.deviceType === type) &&
+          !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui) &&
+          isValidLatestDevice(d),
+      );
+
+      // Strict sort: newest -> oldest by exact real release date (year, month, day).
+      valid.sort((a, b) => {
+        const ta =
+          a.release_timestamp_ms && a.release_timestamp_ms > 0
+            ? a.release_timestamp_ms
+            : parseExactReleaseTimestamp(
+                a.announced_date,
+                a.released_date ?? a.specs?.summary?.released_date ?? '',
+                a.specs?.summary?.status_raw ?? '',
+              ).timestampMs;
+        const tb =
+          b.release_timestamp_ms && b.release_timestamp_ms > 0
+            ? b.release_timestamp_ms
+            : parseExactReleaseTimestamp(
+                b.announced_date,
+                b.released_date ?? b.specs?.summary?.released_date ?? '',
+                b.specs?.summary?.status_raw ?? '',
+              ).timestampMs;
+        return tb - ta;
+      });
+
+      return valid.slice(0, 20);
     },
     { shouldCache: (items) => items.length > 0, swr: true },
   );

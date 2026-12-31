@@ -10,7 +10,11 @@ import { detectDeviceType, isExcludedDevice } from '../config/deviceFilter.js';
 import type { DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import { cacheService, TTL_MAKERS_SECONDS } from './cache.js';
 import { fetchHtml, UpstreamError } from './httpClient.js';
-import { parseDeviceDetailHtml } from './specParser.js';
+import {
+  extractReviewPath,
+  parseBoxContentsFromReviewHtml,
+  parseDeviceDetailHtml,
+} from './specParser.js';
 
 const BASE_URL = 'https://www.gsmarena.com';
 
@@ -398,15 +402,41 @@ export async function fetchBrandListing(
   };
 }
 
+export type LatestTypeFilter = 'all' | 'phone' | 'tablet';
+
+const TABLET_MAKER_SLUGS = [
+  'apple',
+  'samsung',
+  'xiaomi',
+  'lenovo',
+  'huawei',
+  'honor',
+  'oppo',
+];
+
+const LATEST_PHONE_MAKER_SLUGS = [
+  'apple',
+  'samsung',
+  'xiaomi',
+  'honor',
+  'oppo',
+  'vivo',
+];
+
 /**
  * Fetches latest announced / released devices filtered strictly to the 38 supported brands.
+ * Pulls homepage modules AND recent maker listings (cached 6h SWR) so `?type=tablet`
+ * always returns real latest tablets and `?type=all|phone` includes plenty of real releases.
  */
-export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
+export async function fetchLatestListing(
+  type: LatestTypeFilter = 'all',
+): Promise<RawDeviceSummary[]> {
   const seen = new Set<string>();
   const combined: RawDeviceSummary[] = [];
 
   const pushUnique = (list: RawDeviceSummary[]) => {
     for (const item of list) {
+      if (type !== 'all' && item.deviceType !== type) continue;
       if (!seen.has(item.slug)) {
         seen.add(item.slug);
         combined.push(item);
@@ -414,13 +444,64 @@ export async function fetchLatestListing(): Promise<RawDeviceSummary[]> {
     }
   };
 
-  // Primary source: GSMArena homepage "Latest devices" and "In stores now" modules
-  // (fast, public, not Turnstile-gated).
-  const homeHtml = await fetchHtml(`${BASE_URL}/`, { referer: `${BASE_URL}/` });
-  const $home = loadHtml(homeHtml);
+  const targetSlugs =
+    type === 'tablet'
+      ? TABLET_MAKER_SLUGS
+      : type === 'phone'
+        ? LATEST_PHONE_MAKER_SLUGS
+        : [...new Set([...LATEST_PHONE_MAKER_SLUGS, 'lenovo', 'huawei'])];
 
-  pushUnique(parseDeviceList($home, '.module-latest a.module-phones-link'));
-  pushUnique(parseDeviceList($home, '.module-phones a.module-phones-link'));
+  const tasks: Array<Promise<RawDeviceSummary[]>> = [];
+
+  // Homepage "Latest devices" and "In stores now" modules (fast, public, non-Turnstile).
+  tasks.push(
+    (async () => {
+      try {
+        const homeHtml = await fetchHtml(`${BASE_URL}/`, {
+          referer: `${BASE_URL}/`,
+          timeoutMs: 6000,
+          maxRetries: 0,
+        });
+        const $home = loadHtml(homeHtml);
+        return [
+          ...parseDeviceList($home, '.module-latest a.module-phones-link'),
+          ...parseDeviceList($home, '.module-phones a.module-phones-link'),
+        ];
+      } catch {
+        return [];
+      }
+    })(),
+  );
+
+  // Pull page 1 of top maker pages (6h SWR cached in raw-maker:*) in parallel.
+  for (const slug of targetSlugs) {
+    const brand = BRANDS.find((b) => b.slug === slug);
+    if (!brand) continue;
+    tasks.push(
+      (async () => {
+        try {
+          const basePath = await resolveBrandPath(brand);
+          const rawPage = await fetchRawMakerPage(
+            brand.gsmarenaMakerName,
+            basePath,
+            1,
+            brand.slug,
+          );
+          return rawPage.items.filter((item) => {
+            if (item.brandSlug !== brand.slug) return true;
+            return matchesBrandRule(brand, item.rawName);
+          });
+        } catch {
+          return [];
+        }
+      })(),
+    );
+  }
+
+  const settled = await Promise.all(tasks);
+  for (const list of settled) {
+    pushUnique(list);
+  }
 
   return combined;
 }
@@ -474,7 +555,7 @@ export function inferBrandSlugsFromQuery(query: string): string[] {
  */
 export async function fetchDeviceBySlug(
   slug: string,
-  options?: { hintBrandSlug?: string; timeoutMs?: number },
+  options?: { hintBrandSlug?: string; timeoutMs?: number; skipReviewFetch?: boolean },
 ): Promise<DeviceDto> {
   const normalizedSlug = hrefToSlug(slug);
   let sourcePath = getRememberedPath(normalizedSlug);
@@ -536,6 +617,31 @@ export async function fetchDeviceBySlug(
       404,
       false,
     );
+  }
+
+  // If the spec table didn't list box contents, check the linked GSMArena review unboxing section.
+  if (
+    !options?.skipReviewFetch &&
+    parsed.specs &&
+    parsed.specs.extras.box_contents_items.length === 0
+  ) {
+    const reviewPath = extractReviewPath(html);
+    if (reviewPath) {
+      try {
+        const reviewHtml = await fetchHtml(`${BASE_URL}/${reviewPath}`, {
+          referer: `${BASE_URL}/${sourcePath}`,
+          timeoutMs: 3500,
+          maxRetries: 0,
+        });
+        const boxItems = parseBoxContentsFromReviewHtml(reviewHtml);
+        if (boxItems.length > 0) {
+          parsed.specs.extras.box_contents_items = boxItems;
+          parsed.specs.extras.box_contents = boxItems.join(', ');
+        }
+      } catch {
+        // Non-fatal: keep "Not specified by manufacturer" fallback.
+      }
+    }
   }
 
   return parsed;

@@ -22,6 +22,118 @@ function cleanText(input: string | undefined | null): string {
     .trim();
 }
 
+const MONTH_MAP: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+function parseDateComponents(raw: string): { year: number; month: number; day: number; hasMonth: boolean } | null {
+  const s = cleanText(raw);
+  if (!s) return null;
+
+  // Pattern 1: "2025, February 03" or "2025, February"
+  const ymd = s.match(/\b(20\d{2}|199\d),?\s+([A-Za-z]+)(?:\s+(\d{1,2}))?\b/);
+  if (ymd) {
+    const monthIdx = MONTH_MAP[ymd[2].toLowerCase()];
+    if (monthIdx !== undefined) {
+      const year = Number.parseInt(ymd[1], 10);
+      const day = ymd[3] ? Math.min(31, Math.max(1, Number.parseInt(ymd[3], 10))) : 1;
+      return { year, month: monthIdx, day, hasMonth: true };
+    }
+  }
+
+  // Pattern 2: "February 03, 2025" / "February 03 2025" / "Feb 2025"
+  const mdy = s.match(/\b([A-Za-z]+)(?:\s+(\d{1,2}))?,?\s+(20\d{2}|199\d)\b/);
+  if (mdy) {
+    const monthIdx = MONTH_MAP[mdy[1].toLowerCase()];
+    if (monthIdx !== undefined) {
+      const year = Number.parseInt(mdy[3], 10);
+      const day = mdy[2] ? Math.min(31, Math.max(1, Number.parseInt(mdy[2], 10))) : 1;
+      return { year, month: monthIdx, day, hasMonth: true };
+    }
+  }
+
+  // Pattern 3: generic year only (no month)
+  const yrOnly = s.match(/\b(20\d{2}|199\d)\b/);
+  if (yrOnly) {
+    return { year: Number.parseInt(yrOnly[1], 10), month: 0, day: 1, hasMonth: false };
+  }
+
+  return null;
+}
+
+export function parseExactReleaseTimestamp(
+  announcedDate: string,
+  releasedDate = '',
+  statusRaw = '',
+): { timestampMs: number; hasMonth: boolean } {
+  const relMatch = statusRaw.match(/released\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s+\d{1,2})?)?)/i);
+  const candidates = [relMatch?.[1] ?? '', releasedDate, announcedDate];
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth) {
+      return {
+        timestampMs: Date.UTC(parsed.year, parsed.month, parsed.day),
+        hasMonth: true,
+      };
+    }
+  }
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed) {
+      return {
+        timestampMs: Date.UTC(parsed.year, 0, 1),
+        hasMonth: false,
+      };
+    }
+  }
+  return { timestampMs: 0, hasMonth: false };
+}
+
+export function hasRealReleaseDate(device: DeviceDto): boolean {
+  const statusRaw = device.specs?.summary?.status_raw ?? '';
+  const releasedDate = device.released_date ?? device.specs?.summary?.released_date ?? '';
+  const announcedDate = device.announced_date || device.specs?.summary?.announced_date || '';
+  return parseExactReleaseTimestamp(announcedDate, releasedDate, statusRaw).hasMonth;
+}
+
+export function isUpcomingOrUnannounced(device: DeviceDto): boolean {
+  const statusRaw = (device.specs?.summary?.status_raw ?? '').toLowerCase();
+  const announced = (device.announced_date || '').toLowerCase();
+  const combined = `${statusRaw} ${announced}`;
+  if (device.status === 'rumored' || device.status === 'upcoming') return true;
+  if (
+    /coming\s+soon|not\s+announced(\s+yet)?|exp\.\s*release|rumou?red|cancelled|canceled|discontinued/i.test(
+      combined,
+    )
+  ) {
+    return true;
+  }
+  // If raw status explicitly exists, require it to say available/released or contain a month
+  if (statusRaw && !/available|released/i.test(statusRaw)) {
+    return true;
+  }
+  return false;
+}
+
+export function isValidLatestDevice(device: DeviceDto): boolean {
+  if (isUpcomingOrUnannounced(device)) return false;
+  if (!hasRealReleaseDate(device)) return false;
+  if (!device.display_size_inches || device.display_size_inches <= 0) return false;
+  if (!device.battery_mah || device.battery_mah <= 0) return false;
+  return true;
+}
+
 function parseReleaseYear(yearText: string, statusText: string): number {
   const yearMatch =
     yearText.match(/\b(20\d{2}|199\d)\b/) ?? statusText.match(/\b(20\d{2}|199\d)\b/);
@@ -32,7 +144,7 @@ function parseReleaseYear(yearText: string, statusText: string): number {
 function parseAnnouncedDate(yearText: string): string {
   const cleaned = cleanText(yearText);
   if (!cleaned) return '';
-  const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+\s*\d{0,2}|Q[1-4]))?/);
+  const match = cleaned.match(/\b(20\d{2}|199\d)(?:,\s*([A-Za-z]+(?:\s*\d{1,2})?|Q[1-4]))?/);
   if (match) {
     return match[2] ? `${match[2].trim()} ${match[1]}` : match[1];
   }
@@ -40,14 +152,18 @@ function parseAnnouncedDate(yearText: string): string {
 }
 
 function parseReleasedDate(statusText: string): string {
-  const relMatch = statusText.match(/(?:released|exp\.\s*release)\s+(20\d{2}(?:,\s*[A-Za-z]+\s*\d{0,2})?)/i);
+  const relMatch = statusText.match(
+    /(?:released|exp\.\s*release)\s+(20\d{2}(?:,\s*[A-Za-z]+(?:\s*\d{1,2})?)?)/i,
+  );
   if (relMatch) return cleanText(relMatch[1]);
   return '';
 }
 
 function parseDeviceStatus(statusText: string): DeviceStatusKey {
   const lower = statusText.toLowerCase();
-  if (lower.includes('rumored') || lower.includes('cancelled')) return 'rumored';
+  if (lower.includes('rumored') || lower.includes('cancelled') || lower.includes('canceled')) {
+    return 'rumored';
+  }
   if (
     lower.includes('coming soon') ||
     lower.includes('exp. release') ||
@@ -484,6 +600,117 @@ export function computePerformanceScore(input: {
   return Math.max(350, Math.min(990, Math.round(score)));
 }
 
+export const BOX_CONTENTS_UNSPECIFIED = 'Not specified by manufacturer';
+
+function normalizeBoxItemsFromText(raw: string, isProse = false): string[] {
+  const text = cleanText(raw);
+  if (!text) return [];
+
+  const looksLikeProse =
+    isProse ||
+    /[.!?]\s+/.test(text) ||
+    /\b(arrives|contains|comes\s+with|ships\s+with|you\s+get|inside\s+the\s+box|in\s+the\s+box|without\s+a)\b/i.test(
+      text,
+    );
+
+  // Split explicit comma/semicolon lists ("Phone, USB-C cable, SIM tool") cleanly
+  if (!looksLikeProse && text.includes(',')) {
+    const items = text
+      .split(/,|;|\band\b/i)
+      .map((s) => s.replace(/^(a|an|the)\s+/i, '').replace(/[.]+$/, '').trim())
+      .filter((s) => s.length >= 2 && s.length <= 60);
+    if (items.length > 0) return [...new Set(items)];
+  }
+
+  // Extract structured accessory mentions from natural-language unboxing prose
+  const patterns: Array<[RegExp, (m: RegExpMatchArray) => string]> = [
+    [/\b(\d{1,3}\s?W\s+(?:fast\s+|power\s+|wall\s+)?(?:charger|adapter))\b/i, (m) => cleanText(m[1])],
+    [/\b((?:power|wall|charging)\s+adapter)\b/i, () => 'Power adapter'],
+    [/\b((?:fast\s+)?charger)\b/i, () => 'Charger'],
+    [/\b(USB(?:-C|\s+Type-C)(?:\s+to\s+USB(?:-C|-A))?\s+cable)\b/i, () => 'USB-C cable'],
+    [/\b(Lightning\s+cable)\b/i, () => 'Lightning cable'],
+    [/\b(micro-?USB\s+cable)\b/i, () => 'microUSB cable'],
+    [/\b(charging\s+cable|data\s+cable|cable)\b/i, () => 'USB cable'],
+    [/\b(SIM(?:\s+card)?\s+(?:eject(?:ion|or)?\s+)?(?:tool|pin)|eject\s+pin)\b/i, () => 'SIM ejection tool'],
+    [/\b((?:clear|transparent)(?:\s+(?:protective|silicone|TPU))?\s+case)\b/i, () => 'Clear protective case'],
+    [/\b((?:protective|silicone|TPU)\s+case|bumper\s+case|case|cover)\b/i, () => 'Protective case'],
+    [/\b(screen\s+protector)\b/i, () => 'Screen protector'],
+    [/\b(S\s?Pen|stylus)\b/i, (m) => (/s\s?pen/i.test(m[1]) ? 'S Pen' : 'Stylus')],
+    [/\b(earphones|earbuds|headphones|headset)\b/i, () => 'Earphones'],
+    [/\b(quick\s+start\s+guide|user\s+manual|documentation|manuals|paperwork)\b/i, () => 'Documentation'],
+    [/\b(OTG\s+adapter|USB\s+adapter|3\.5mm\s+adapter)\b/i, (m) => cleanText(m[1])],
+  ];
+
+  const found: string[] = [];
+  // Skip negative phrases like "no charger in the box" / "without a charger"
+  const positiveText = text
+    .replace(/\b(no|without|missing|lacks?|not\s+included|doesn'?t\s+include|does\s+not\s+include|omits?)\s+(?:a\s+|an\s+|the\s+)?(?:\d{1,3}\s?W\s+)?(?:charger|power\s+adapter|wall\s+adapter|earphones|headphones|case|cable)\b[^.;,]*/gi, '');
+
+  for (const [re, format] of patterns) {
+    const match = positiveText.match(re);
+    if (match) {
+      const label = format(match);
+      if (label === 'USB cable' && found.some((f) => /cable/i.test(f))) continue;
+      if (label === 'Charger' && found.some((f) => /charger|adapter/i.test(f))) continue;
+      if (label === 'Power adapter' && found.some((f) => /charger|adapter/i.test(f))) continue;
+      if (label === 'Protective case' && found.includes('Clear protective case')) continue;
+      if (!found.includes(label)) found.push(label);
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Extracts the GSMArena review URL from a device specification HTML page so
+ * we can look up the official "Unboxing / In the box" section.
+ */
+export function extractReviewPath(specHtml: string): string | null {
+  const $ = loadHtml(specHtml);
+  const href = cleanText($('li.article-info-meta-link-review a').first().attr('href'));
+  return href ? href.replace(/^\/+/, '') : null;
+}
+
+/**
+ * Extracts a clean array of included accessories from a GSMArena review HTML page.
+ */
+export function parseBoxContentsFromReviewHtml(reviewHtml: string): string[] {
+  const $ = loadHtml(reviewHtml);
+  const candidateParagraphs: string[] = [];
+
+  $('#review-body h2, #review-body h3').each((_, el) => {
+    const heading = cleanText($(el).text()).toLowerCase();
+    if (/unbox|in the box|box content|retail box|package contents/.test(heading)) {
+      let next = $(el).next();
+      let hops = 0;
+      while (next.length > 0 && hops < 4 && !/^h[1-3]$/i.test(next.get(0)?.tagName ?? '')) {
+        if (next.get(0)?.tagName?.toLowerCase() === 'p' || next.get(0)?.tagName?.toLowerCase() === 'ul') {
+          candidateParagraphs.push(cleanText(next.text()));
+        }
+        next = next.next();
+        hops++;
+      }
+    }
+  });
+
+  if (candidateParagraphs.length === 0) {
+    $('#review-body p').each((_, el) => {
+      const txt = cleanText($(el).text());
+      if (/\b(in the box|retail box|arrives in|box contains|comes with|ships with)\b/i.test(txt) && txt.length < 700) {
+        candidateParagraphs.push(txt);
+      }
+    });
+  }
+
+  const items: string[] = [];
+  for (const para of candidateParagraphs) {
+    for (const item of normalizeBoxItemsFromText(para, true)) {
+      if (!items.includes(item)) items.push(item);
+    }
+  }
+  return items;
+}
+
 /**
  * Parses a full GSMArena device page HTML into the 58-field DeviceDto + deviceType + granular `specs`.
  */
@@ -639,11 +866,28 @@ export function parseDeviceDetailHtml(
   const wirelessChargingW = parseWirelessChargingW(chargingText);
   const reverseCharging = parseReverseCharging(chargingText);
 
-  const boxContents = getSpec(['boxcontents'], ['in the box']) || '';
+  const rawBoxContents = getSpec(
+    ['boxcontents'],
+    ['in the box', 'box contents', 'contenido de la caja', 'retail box', 'included accessories'],
+  );
+  const boxContentsItems = normalizeBoxItemsFromText(rawBoxContents);
+  const boxContents =
+    boxContentsItems.length > 0
+      ? boxContentsItems.join(', ')
+      : rawBoxContents || BOX_CONTENTS_UNSPECIFIED;
+
+  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(
+    announcedDate,
+    releasedDate,
+    statusText,
+  );
 
   const deviceType: DeviceTypeKey =
     options?.deviceType ??
-    (displaySizeInches >= 8.2 && !/\b(fold|flip|razr|mate\s*x|magic\s*v|find\s*n|open)\b/i.test(rawTitle)
+    (displaySizeInches >= 8.2 &&
+    !/\b(fold\d*|flip\d*|razr\d*|mate\s*x\d*|magic\s*v\d*|find\s*n\d*|open|duo\d*|tri\d*|phantom\s*v)\b/i.test(
+      rawTitle,
+    )
       ? 'tablet'
       : detectDeviceType(rawTitle));
 
@@ -754,6 +998,7 @@ export function parseDeviceDetailHtml(
       fingerprint,
       special_features: specialFeatures,
       box_contents: boxContents,
+      box_contents_items: boxContentsItems,
     },
   };
 
@@ -765,6 +1010,8 @@ export function parseDeviceDetailHtml(
     deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
+    released_date: releasedDate,
+    release_timestamp_ms: releaseTimestampMs,
     status,
     is_latest: isLatest,
     image_url: imageUrl,
@@ -832,7 +1079,7 @@ export function buildSummaryDeviceDto(
   const announcedMatch = tip.match(/Announced\s+([A-Za-z]+\s+\d{4})/i);
   const announcedDate = announcedMatch ? cleanText(announcedMatch[1]) : '';
   const releaseYear = parseReleaseYear(announcedDate, tip);
-  const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)[″"]\s*display/i);
+  const displaySizeInches = parseFirstFloat(tip, /(\d+(?:\.\d+)?)\s*[\u2033"\u201d]?\s*(?:inch(?:es)?\s*)?display/i);
   const chipsetMatch = tip.match(/display,\s*([^,]+?)\s+chipset/i);
   const chipset = chipsetMatch ? cleanText(chipsetMatch[1]) : '';
   const batteryMah = parseFirstInt(tip, /(\d{3,5})\s*mAh\s+battery/i);
@@ -841,7 +1088,8 @@ export function buildSummaryDeviceDto(
   const memoryVariants = storageMatch
     ? `${maxRamGb > 0 ? `${maxRamGb}GB / ` : ''}${cleanText(storageMatch[1])}`
     : '';
-  const isUpcoming = /exp\.\s*release|coming\s*soon|announced/i.test(tip) && !/released/i.test(tip);
+  const isUpcoming = /exp\.\s*release|coming\s*soon|not\s+announced/i.test(tip) && !/released/i.test(tip);
+  const { timestampMs: releaseTimestampMs } = parseExactReleaseTimestamp(announcedDate, '', tip);
 
   return {
     slug: summary.slug,
@@ -851,6 +1099,8 @@ export function buildSummaryDeviceDto(
     deviceType: summary.deviceType,
     release_year: releaseYear,
     announced_date: announcedDate,
+    released_date: '',
+    release_timestamp_ms: releaseTimestampMs,
     status: isUpcoming ? 'upcoming' : 'available',
     is_latest: options?.isLatest ?? false,
     image_url: summary.imageUrl,

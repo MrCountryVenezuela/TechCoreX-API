@@ -122,6 +122,7 @@ export interface DetailedSpecsDto {
     fingerprint: string;
     special_features: string[];
     box_contents: string;
+    box_contents_items: string[];
   };
 }
 
@@ -138,6 +139,8 @@ export interface DeviceDto {
   deviceType: DeviceTypeKey;
   release_year: number;
   announced_date: string;
+  released_date?: string;
+  release_timestamp_ms?: number;
   status: DeviceStatusKey;
   is_latest: boolean;
   image_url: string | null;
