@@ -198,7 +198,7 @@ function buildPageUrl(basePath: string, page: number, pageTemplate?: string): st
   if (pageTemplate && /-p\d+\.php(?:[?#]|$)/i.test(pageTemplate)) {
     return `${BASE_URL}/${pageTemplate.replace(/^\/+/, '').replace(/-p\d+(\.php(?:[?#]|$))/i, `-p${page}$1`)}`;
   }
-  const match = cleanBase.match(/^([a-z0-9_-]+)-phones-(\d+)\.php$/i);
+  const match = cleanBase.match(/^([a-z0-9_-]+)-phones-(\d+)r?\.php$/i);
   if (match) {
     return `${BASE_URL}/${match[1]}-phones-f-${match[2]}-0-p${page}.php`;
   }
@@ -431,7 +431,12 @@ export async function fetchBrandListing(
   let expectedDeviceCount = 0;
   try {
     const makers = await fetchMakersDirectory();
-    const match = makers[brand.gsmarenaMakerName.toLowerCase()];
+    const targetName = brand.gsmarenaMakerName.toLowerCase();
+    const match =
+      makers[targetName] ??
+      Object.values(makers).find((info) =>
+        info.path.toLowerCase().startsWith(`${targetName}-phones-`),
+      );
     if (match?.path) {
       basePath = match.path;
       expectedDeviceCount = match.deviceCount;

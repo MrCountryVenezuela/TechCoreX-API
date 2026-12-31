@@ -142,6 +142,9 @@ export interface DeviceDto {
   announced_date: string;
   released_date?: string;
   release_timestamp_ms?: number;
+  displaySize?: string;
+  battery?: string;
+  releaseDate?: string;
   status: DeviceStatusKey;
   is_latest: boolean;
   image_url: string | null;

@@ -18,14 +18,17 @@ import {
   inferBrandSlugsFromQuery,
   type LatestTypeFilter,
 } from './gsmarenaScraper.js';
-import { UpstreamError } from './httpClient.js';
+import { UpstreamError, runWithConcurrency } from './httpClient.js';
 import {
   buildSummaryDeviceDto,
   isValidLatestDevice,
   parseExactReleaseTimestamp,
+  withFormattedListingFields,
 } from './specParser.js';
 
 const PAGE_SIZE = 20;
+const BRAND_ENRICH_CONCURRENCY = 5;
+const BRAND_ENRICH_DEADLINE_MS = 9000;
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
   const note = resolveRegionalNote(countryCode);
@@ -43,13 +46,19 @@ function mapSummariesInstant(
   options?: { isLatest?: boolean },
 ): DeviceDto[] {
   return summaries.map((summary) => {
-    const cached = cacheService.get<DeviceDto>(`device:${summary.slug}`);
+    const cached =
+      cacheService.get<DeviceDto>(`device:${summary.slug}`) ??
+      cacheService.get<DeviceDto>(`latest-detail:${summary.slug}`);
     if (cached) {
-      return options?.isLatest !== undefined
-        ? { ...cached.value, is_latest: options.isLatest }
-        : cached.value;
+      const merged =
+        options?.isLatest !== undefined
+          ? { ...cached.value, is_latest: options.isLatest }
+          : cached.value;
+      return withFormattedListingFields(merged);
     }
-    return buildSummaryDeviceDto(summary, { isLatest: options?.isLatest });
+    return withFormattedListingFields(
+      buildSummaryDeviceDto(summary, { isLatest: options?.isLatest }),
+    );
   });
 }
 
@@ -139,7 +148,7 @@ export async function getDevicesByBrand(
           !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
       );
       // Stable sort: prefer real release_timestamp_ms descending when present, preserving listing order on ties.
-      const items = filtered
+      const sorted = filtered
         .map((d, idx) => ({ d, idx }))
         .sort((a, b) => {
           const ta = a.d.release_timestamp_ms ?? 0;
@@ -150,6 +159,58 @@ export async function getDevicesByBrand(
           return a.idx - b.idx;
         })
         .map((e) => e.d);
+
+      // Enrich devices on the requested page missing displaySize, battery, or exact DD/MM/YYYY date
+      // with strictly bounded concurrency (5 simultaneous requests) and 24h caching per device.
+      const exactDateRe = /^\d{2}\/\d{2}\/\d{4}$/;
+      const missingIndices: number[] = [];
+      for (let i = 0; i < sorted.length; i++) {
+        const d = sorted[i];
+        const hasDisplay = Boolean(d.displaySize) && d.display_size_inches > 0;
+        const hasBattery = Boolean(d.battery) && d.battery_mah > 0;
+        const hasFullDate = Boolean(d.releaseDate && exactDateRe.test(d.releaseDate));
+        if (!hasDisplay || !hasBattery || !hasFullDate) {
+          missingIndices.push(i);
+        }
+      }
+
+      if (missingIndices.length > 0) {
+        let rateLimited = false;
+        await runWithConcurrency(
+          missingIndices,
+          BRAND_ENRICH_CONCURRENCY,
+          BRAND_ENRICH_DEADLINE_MS,
+          async (itemIdx, remainingMs) => {
+            if (rateLimited) return null;
+            const target = sorted[itemIdx];
+            const cachedDetail =
+              cacheService.get<DeviceDto>(`device:${target.slug}`) ??
+              cacheService.get<DeviceDto>(`latest-detail:${target.slug}`);
+            if (cachedDetail) {
+              sorted[itemIdx] = withFormattedListingFields(cachedDetail.value);
+              return cachedDetail.value;
+            }
+            try {
+              const detailed = await fetchDeviceBySlug(target.slug, {
+                hintBrandSlug: brand.slug,
+                timeoutMs: Math.min(4500, remainingMs),
+                skipReviewFetch: true,
+              });
+              const enrichedDto = withFormattedListingFields(detailed);
+              cacheService.set(`latest-detail:${target.slug}`, enrichedDto, TTL_DEVICE_SECONDS);
+              sorted[itemIdx] = enrichedDto;
+              return enrichedDto;
+            } catch (error) {
+              if (error instanceof UpstreamError && error.statusCode === 429) {
+                rateLimited = true;
+              }
+              return null;
+            }
+          },
+        );
+      }
+
+      const items = sorted.map((d) => withFormattedListingFields(d));
 
       const currentPage = listing.currentPage || listing.page || safePage;
       const hasNextPage = listing.hasNextPage;
@@ -174,7 +235,9 @@ export async function getDevicesByBrand(
     ...result,
     value: {
       ...result.value,
-      items: result.value.items.map((d) => applyRegionalNote(d, countryCode)),
+      items: result.value.items.map((d) =>
+        applyRegionalNote(withFormattedListingFields(d), countryCode),
+      ),
     },
   };
 }

@@ -1069,6 +1069,89 @@ export function parseDeviceDetailHtml(
 }
 
 /**
+ * Formats a release date strictly as DD/MM/YYYY when month/year (or day/month/year)
+ * is known, or "YYYY" if only the year is available.
+ */
+export function formatReleaseDateDDMMYYYY(
+  announcedDate: string,
+  releasedDate = '',
+  statusRaw = '',
+  fallbackYear = 0,
+): string {
+  const relMatch = statusRaw.match(/released\s+(20\d{2}|199\d)(?:,\s*([A-Za-z]+)(?:\s+(\d{1,2}))?)?/i);
+  const relCandidate = relMatch
+    ? [relMatch[1], relMatch[2], relMatch[3]].filter(Boolean).join(' ')
+    : '';
+  const candidates = [relCandidate, releasedDate, announcedDate, statusRaw];
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+
+  // Pass 1: exact day/month/year
+  for (const c of candidates) {
+    const cleaned = cleanText(c);
+    if (!cleaned) continue;
+    const hasDay =
+      /\b(?:199\d|20\d{2}),?\s+[A-Za-z]+\s+\d{1,2}\b/.test(cleaned) ||
+      /\b[A-Za-z]+\s+\d{1,2},?\s+(?:199\d|20\d{2})\b/.test(cleaned);
+    if (!hasDay) continue;
+    const parsed = parseDateComponents(cleaned);
+    if (parsed && parsed.hasMonth) {
+      return `${pad2(parsed.day)}/${pad2(parsed.month + 1)}/${parsed.year}`;
+    }
+  }
+
+  // Pass 2: month/year -> 01/MM/YYYY
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed && parsed.hasMonth) {
+      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
+    }
+  }
+
+  // Pass 3: year only
+  for (const c of candidates) {
+    const parsed = parseDateComponents(c);
+    if (parsed) {
+      return String(parsed.year);
+    }
+  }
+
+  return fallbackYear >= 1990 ? String(fallbackYear) : '';
+}
+
+export function formatDisplaySizeLabel(displaySizeInches: number): string {
+  if (!Number.isFinite(displaySizeInches) || displaySizeInches <= 0) return '';
+  const formatted = Number.isInteger(displaySizeInches)
+    ? String(displaySizeInches)
+    : String(Math.round(displaySizeInches * 100) / 100);
+  return `${formatted}"`;
+}
+
+export function formatBatteryLabel(batteryMah: number): string {
+  if (!Number.isFinite(batteryMah) || batteryMah <= 0) return '';
+  return `${Math.round(batteryMah)} mAh`;
+}
+
+export function withFormattedListingFields(device: DeviceDto): DeviceDto {
+  const displaySize = device.displaySize || formatDisplaySizeLabel(device.display_size_inches);
+  const battery = device.battery || formatBatteryLabel(device.battery_mah);
+  const releaseDate =
+    formatReleaseDateDDMMYYYY(
+      device.announced_date || device.specs?.summary?.announced_date || '',
+      device.released_date ?? device.specs?.summary?.released_date ?? '',
+      device.specs?.summary?.status_raw ?? '',
+      device.release_year,
+    ) || device.releaseDate || '';
+
+  return {
+    ...device,
+    displaySize,
+    battery,
+    releaseDate,
+  };
+}
+
+/**
  * Builds an instant lightweight DeviceDto from a listing summary tooltip with zero extra HTTP calls.
  */
 export function buildSummaryDeviceDto(
@@ -1101,6 +1184,9 @@ export function buildSummaryDeviceDto(
     announced_date: announcedDate,
     released_date: '',
     release_timestamp_ms: releaseTimestampMs,
+    displaySize: formatDisplaySizeLabel(displaySizeInches),
+    battery: formatBatteryLabel(batteryMah),
+    releaseDate: formatReleaseDateDDMMYYYY(announcedDate, '', tip, releaseYear),
     status: isUpcoming ? 'upcoming' : 'available',
     is_latest: options?.isLatest ?? false,
     image_url: summary.imageUrl,

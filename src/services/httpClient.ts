@@ -16,13 +16,22 @@ export interface FetchHtmlOptions {
   timeoutMs?: number;
   maxRetries?: number;
   referer?: string;
+  retryOn429?: boolean;
 }
 
-const DEFAULT_TIMEOUT_MS = 8000;
-const DEFAULT_MAX_RETRIES = 1;
+const DEFAULT_TIMEOUT_MS = 10000;
+const DEFAULT_MAX_RETRIES = 3;
+const BASE_BACKOFF_MS = 600;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeBackoffMs(attempt: number): number {
+  // Exponential backoff: 600ms, 1200ms, 2400ms (+ slight jitter)
+  const exp = BASE_BACKOFF_MS * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * 150);
+  return exp + jitter;
 }
 
 function isBlockedHtml(html: string): boolean {
@@ -39,6 +48,7 @@ function isBlockedHtml(html: string): boolean {
 export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Promise<string> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+  const retryOn429 = options.retryOn429 ?? true;
 
   let lastError: unknown;
 
@@ -58,7 +68,12 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
 
       if (status >= 200 && status < 300) {
         if (isBlockedHtml(body)) {
-          throw new UpstreamError('Upstream anti-bot challenge detected', 429, false);
+          lastError = new UpstreamError('Upstream anti-bot challenge detected', 429, retryOn429);
+          if (retryOn429 && attempt < maxRetries) {
+            await sleep(computeBackoffMs(attempt));
+            continue;
+          }
+          throw lastError;
         }
         return body;
       }
@@ -68,19 +83,24 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
       }
 
       if (status === 429) {
-        const retryAfterHeader = response.headers['retry-after'];
-        const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
-        if (attempt < maxRetries && Number.isFinite(retryAfterSec) && retryAfterSec <= 2) {
-          await sleep(retryAfterSec * 1000 + 150);
+        lastError = new UpstreamError('Upstream rate limit exceeded (HTTP 429)', 429, retryOn429);
+        if (retryOn429 && attempt < maxRetries) {
+          const retryAfterHeader = response.headers['retry-after'];
+          const retryAfterSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+          const waitMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0 && retryAfterSec <= 5
+              ? retryAfterSec * 1000 + 150
+              : computeBackoffMs(attempt);
+          await sleep(waitMs);
           continue;
         }
-        throw new UpstreamError('Upstream rate limit exceeded (HTTP 429)', 429, false);
+        throw lastError;
       }
 
       if (status >= 500 && status < 600) {
         lastError = new UpstreamError(`Upstream server error (HTTP ${status})`, 502, true);
         if (attempt < maxRetries) {
-          await sleep(250 + Math.floor(Math.random() * 250));
+          await sleep(computeBackoffMs(attempt));
           continue;
         }
         throw lastError;
@@ -93,6 +113,7 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
           throw error;
         }
         lastError = error;
+        await sleep(computeBackoffMs(attempt));
         continue;
       }
 
@@ -108,7 +129,7 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
       );
 
       if (attempt < maxRetries) {
-        await sleep(200 + Math.floor(Math.random() * 250));
+        await sleep(computeBackoffMs(attempt));
         continue;
       }
       throw lastError;
