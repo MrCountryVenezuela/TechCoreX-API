@@ -18,6 +18,8 @@ import type { ApiEnvelope, BrandDto, DeviceDto } from '../types/dto.js';
 
 export const apiRouter = new Hono();
 
+const LISTING_CACHE_CONTROL = 'public, s-maxage=1800, stale-while-revalidate=86400';
+
 function cdnCacheHeader(maxAgeSec: number, swrSec: number): string {
   return `public, max-age=60, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}`;
 }
@@ -29,7 +31,7 @@ apiRouter.get('/privacy', (c) => {
 
 apiRouter.get('/brands', async (c) => {
   const result = await getAllBrands();
-  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header('Cache-Control', LISTING_CACHE_CONTROL);
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<BrandDto[]> = {
@@ -50,7 +52,7 @@ apiRouter.get('/brands/:slug', async (c) => {
   const country = c.req.query('country');
 
   const result = await getDevicesByBrand(slug, page, country);
-  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header('Cache-Control', LISTING_CACHE_CONTROL);
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<DeviceDto[]> = {
@@ -76,7 +78,7 @@ apiRouter.get('/latest', async (c) => {
     rawType === 'phone' || rawType === 'tablet' ? rawType : 'all';
 
   const result = await getLatestDevices(country, type);
-  c.header('Cache-Control', cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header('Cache-Control', LISTING_CACHE_CONTROL);
   c.header('X-Cache', result.cacheStatus);
 
   const payload: ApiEnvelope<DeviceDto[]> = {

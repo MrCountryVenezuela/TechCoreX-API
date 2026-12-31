@@ -852,9 +852,10 @@ import { Hono } from "hono";
 // src/services/cache.ts
 import NodeCache from "node-cache";
 var TTL_LIST_SECONDS = 6 * 60 * 60;
-var TTL_CDN_LIST_SECONDS = 60 * 60;
+var TTL_CDN_LIST_SECONDS = 30 * 60;
 var TTL_SEARCH_SECONDS = 60 * 60;
 var TTL_DEVICE_SECONDS = 24 * 60 * 60;
+var TTL_EXACT_DATE_SECONDS = 7 * 24 * 60 * 60;
 var TTL_MAKERS_SECONDS = 24 * 60 * 60;
 var MAX_STALE_ENTRIES = 2500;
 var CacheService = class {
@@ -1326,6 +1327,7 @@ async function fetchHtml(url, options = {}) {
     try {
       const response = await axios.get(url, {
         timeout: timeoutMs,
+        signal: AbortSignal.timeout(timeoutMs),
         maxRedirects: 5,
         responseType: "text",
         decompress: true,
@@ -1382,7 +1384,7 @@ async function fetchHtml(url, options = {}) {
       }
       const axiosErr = error;
       const code = axiosErr.code ?? "";
-      const isTimeout = code === "ECONNABORTED" || code === "ETIMEDOUT";
+      const isTimeout = code === "ECONNABORTED" || code === "ETIMEDOUT" || code === "ERR_CANCELED" || axiosErr.name === "TimeoutError" || axiosErr.name === "AbortError";
       lastError = new UpstreamError(
         isTimeout ? `Upstream request timed out after ${timeoutMs}ms` : `Upstream network error: ${axiosErr.message}`,
         isTimeout ? 504 : 502,
@@ -2539,21 +2541,18 @@ function formatReleaseDateDDMMYYYY(announcedDate, releasedDate = "", statusRaw =
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return String(parsed.year);
+      return `01/01/${parsed.year}`;
     }
   }
-  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : "";
+  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : "";
 }
 function hasExactReleaseDay(device) {
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test((device.releaseDate ?? "").trim())) {
-    return true;
-  }
   return parseExactReleaseTimestamp(
     device.announced_date || device.specs?.summary?.announced_date || "",
     device.released_date ?? device.specs?.summary?.released_date ?? "",
@@ -2593,12 +2592,23 @@ function formatBatteryLabel(batteryMah) {
   return `${Math.round(batteryMah)} mAh`;
 }
 function releaseDateToSortableInt(device) {
-  const formatted = formatReleaseDateDDMMYYYY(
+  const exact = parseExactReleaseTimestamp(
     device.announced_date || device.specs?.summary?.announced_date || "",
     device.released_date ?? device.specs?.summary?.released_date ?? "",
-    device.specs?.summary?.status_raw ?? "",
-    0
-  ) || device.releaseDate || (isValidReleaseYear(device.release_year) ? String(device.release_year) : "");
+    device.specs?.summary?.status_raw ?? ""
+  );
+  if (exact.timestampMs > 0) {
+    const dt = new Date(exact.timestampMs);
+    const year = dt.getUTCFullYear();
+    if (exact.hasMonth && exact.hasDay) {
+      return year * 1e4 + (dt.getUTCMonth() + 1) * 100 + dt.getUTCDate();
+    }
+    if (exact.hasMonth) {
+      return year * 1e4 + (dt.getUTCMonth() + 1) * 100;
+    }
+    return year * 1e4;
+  }
+  const formatted = device.releaseDate || (isValidReleaseYear(device.release_year) ? `01/01/${device.release_year}` : "");
   const dmy = formatted.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (dmy) {
     const day = Number.parseInt(dmy[1], 10);
@@ -2616,11 +2626,7 @@ function releaseDateToSortableInt(device) {
   if (yr) {
     return Number.parseInt(yr[1], 10) * 1e4;
   }
-  const ts = device.release_timestamp_ms && device.release_timestamp_ms > 0 ? device.release_timestamp_ms : parseExactReleaseTimestamp(
-    device.announced_date,
-    device.released_date ?? device.specs?.summary?.released_date ?? "",
-    device.specs?.summary?.status_raw ?? ""
-  ).timestampMs;
+  const ts = device.release_timestamp_ms ?? 0;
   if (ts > 0) {
     const dt = new Date(ts);
     return dt.getUTCFullYear() * 1e4 + (dt.getUTCMonth() + 1) * 100 + dt.getUTCDate();
@@ -3422,10 +3428,41 @@ async function fetchDeviceBySlug(slug, options) {
 // src/services/deviceService.ts
 var PAGE_SIZE = 20;
 var LISTING_HYDRATE_CONCURRENCY = 6;
-var HYDRATE_DEVICE_TIMEOUT_MS = 2800;
-var BRAND_HYDRATE_DEADLINE_MS = 8e3;
-var LATEST_HYDRATE_DEADLINE_MS = 8e3;
-var LATEST_HYDRATE_LIMIT = 32;
+var HYDRATE_DEVICE_TIMEOUT_MS = 2500;
+var BRAND_HYDRATE_LIMIT = 6;
+var BRAND_HYDRATE_DEADLINE_MS = 2800;
+var LATEST_HYDRATE_LIMIT = 12;
+var LATEST_HYDRATE_DEADLINE_MS = 3200;
+function cacheExactDateFromDevice(device) {
+  if (!device?.slug) return;
+  const formatted = withFormattedListingFields(device);
+  const entry = {
+    releaseDate: formatted.releaseDate ?? "",
+    released_date: formatted.released_date ?? formatted.specs?.summary?.released_date ?? "",
+    announced_date: formatted.announced_date || formatted.specs?.summary?.announced_date || "",
+    release_year: formatted.release_year,
+    release_timestamp_ms: formatted.release_timestamp_ms ?? 0,
+    hasExactDay: hasExactReleaseDay(formatted),
+    ...formatted.display_size_inches > 0 ? { display_size_inches: formatted.display_size_inches } : {},
+    ...formatted.battery_mah > 0 ? { battery_mah: formatted.battery_mah } : {}
+  };
+  cacheService.set(`exact-date:${formatted.slug}`, entry, TTL_EXACT_DATE_SECONDS);
+}
+function applyCachedExactDate(device) {
+  const cached = cacheService.get(`exact-date:${device.slug}`)?.value;
+  if (!cached) return withFormattedListingFields(device);
+  const merged = {
+    ...device,
+    releaseDate: cached.releaseDate || device.releaseDate,
+    released_date: cached.released_date || device.released_date,
+    announced_date: cached.announced_date || device.announced_date,
+    release_year: cached.release_year > 0 ? cached.release_year : device.release_year,
+    release_timestamp_ms: cached.release_timestamp_ms > 0 ? cached.release_timestamp_ms : device.release_timestamp_ms,
+    display_size_inches: device.display_size_inches > 0 ? device.display_size_inches : cached.display_size_inches ?? device.display_size_inches,
+    battery_mah: device.battery_mah > 0 ? device.battery_mah : cached.battery_mah ?? device.battery_mah
+  };
+  return withFormattedListingFields(merged);
+}
 function applyRegionalNote(device, countryCode) {
   const note = resolveRegionalNote(countryCode);
   if (device.regional_variant_note === note) return device;
@@ -3438,7 +3475,7 @@ function mapSummariesInstant(summaries, options) {
       const merged = options?.isLatest !== void 0 ? { ...cached.value, is_latest: options.isLatest } : cached.value;
       return withFormattedListingFields(merged);
     }
-    return withFormattedListingFields(
+    return applyCachedExactDate(
       buildSummaryDeviceDto(summary, { isLatest: options?.isLatest })
     );
   });
@@ -3496,6 +3533,7 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
       }).map((e) => withFormattedListingFields(e.d));
       const hydrated = await hydrateListingDevices(baseSorted, {
         concurrency: LISTING_HYDRATE_CONCURRENCY,
+        maxTargets: BRAND_HYDRATE_LIMIT,
         deadlineMs: BRAND_HYDRATE_DEADLINE_MS,
         perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
         hintBrandSlug: brand.slug
@@ -3543,6 +3581,7 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
 }
 function needsListingHydration(device) {
   if (device.specs) return false;
+  if (cacheService.get(`exact-date:${device.slug}`)) return false;
   const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
   const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
   const hasFullDate = hasExactReleaseDay(device);
@@ -3551,37 +3590,45 @@ function needsListingHydration(device) {
 async function hydrateSingleDevice(slug, options) {
   const fullCached = cacheService.get(`device:${slug}`);
   if (fullCached) {
+    cacheExactDateFromDevice(fullCached.value);
     return withFormattedListingFields(fullCached.value);
   }
   const lightCached = cacheService.get(`latest-detail:${slug}`);
   if (lightCached) {
+    cacheExactDateFromDevice(lightCached.value);
     return withFormattedListingFields(lightCached.value);
   }
   if (isRateLimited()) {
     return null;
   }
+  const strictTimeoutMs = Math.min(HYDRATE_DEVICE_TIMEOUT_MS, options.timeoutMs);
   const result = await cacheService.getOrLoad(
     `latest-detail:${slug}`,
     TTL_DEVICE_SECONDS,
     async () => {
       const detailed = await fetchDeviceBySlug(slug, {
         hintBrandSlug: options.hintBrandSlug,
-        timeoutMs: options.timeoutMs,
+        timeoutMs: strictTimeoutMs,
         skipReviewFetch: true,
         maxRetries: 0,
         retryOn429: false
       });
-      return withFormattedListingFields(detailed);
+      const formatted = withFormattedListingFields(detailed);
+      cacheExactDateFromDevice(formatted);
+      return formatted;
     },
     { swr: true, shouldCache: (d) => Boolean(d?.slug) }
   );
+  cacheExactDateFromDevice(result.value);
   return withFormattedListingFields(result.value);
 }
 async function hydrateListingDevices(devices, options) {
   if (devices.length === 0) return [];
   const seenTargets = /* @__PURE__ */ new Set();
   const targets = [];
+  const limit = options.maxTargets ?? devices.length;
   for (const device of devices) {
+    if (targets.length >= limit) break;
     if (!needsListingHydration(device)) continue;
     if (seenTargets.has(device.slug)) continue;
     seenTargets.add(device.slug);
@@ -3612,7 +3659,7 @@ async function hydrateListingDevices(devices, options) {
   }
   return devices.map((item) => {
     const hydrated = updates.get(item.slug);
-    if (!hydrated) return withFormattedListingFields(item);
+    if (!hydrated) return applyCachedExactDate(item);
     const merged = options.isLatest !== void 0 ? { ...hydrated, is_latest: options.isLatest } : { ...hydrated, is_latest: item.is_latest };
     return withFormattedListingFields(merged);
   });
@@ -3731,6 +3778,7 @@ async function getLatestDevices(countryCode, type = "all") {
       }
       const hydratedCandidates = await hydrateListingDevices(candidatesToHydrate, {
         concurrency: LISTING_HYDRATE_CONCURRENCY,
+        maxTargets: LATEST_HYDRATE_LIMIT,
         deadlineMs: LATEST_HYDRATE_DEADLINE_MS,
         perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
         isLatest: true
@@ -3847,9 +3895,14 @@ async function getDeviceDetail(slug, countryCode) {
   const result = await cacheService.getOrLoad(
     key,
     TTL_DEVICE_SECONDS,
-    () => fetchDeviceBySlug(normalized),
+    async () => {
+      const detailed = await fetchDeviceBySlug(normalized);
+      cacheExactDateFromDevice(detailed);
+      return detailed;
+    },
     { swr: true }
   );
+  cacheExactDateFromDevice(result.value);
   return {
     ...result,
     value: applyRegionalNote(withFormattedListingFields(result.value), countryCode)
@@ -3858,6 +3911,7 @@ async function getDeviceDetail(slug, countryCode) {
 
 // src/routes/api.ts
 var apiRouter = new Hono();
+var LISTING_CACHE_CONTROL = "public, s-maxage=1800, stale-while-revalidate=86400";
 function cdnCacheHeader(maxAgeSec, swrSec) {
   return `public, max-age=60, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}`;
 }
@@ -3867,7 +3921,7 @@ apiRouter.get("/privacy", (c) => {
 });
 apiRouter.get("/brands", async (c) => {
   const result = await getAllBrands();
-  c.header("Cache-Control", cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header("Cache-Control", LISTING_CACHE_CONTROL);
   c.header("X-Cache", result.cacheStatus);
   const payload = {
     status: true,
@@ -3885,7 +3939,7 @@ apiRouter.get("/brands/:slug", async (c) => {
   const page = Number.isFinite(pageParam) && pageParam > 0 ? pageParam : 1;
   const country = c.req.query("country");
   const result = await getDevicesByBrand(slug, page, country);
-  c.header("Cache-Control", cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header("Cache-Control", LISTING_CACHE_CONTROL);
   c.header("X-Cache", result.cacheStatus);
   const payload = {
     status: true,
@@ -3907,7 +3961,7 @@ apiRouter.get("/latest", async (c) => {
   const rawType = (c.req.query("type") ?? "all").trim().toLowerCase();
   const type = rawType === "phone" || rawType === "tablet" ? rawType : "all";
   const result = await getLatestDevices(country, type);
-  c.header("Cache-Control", cdnCacheHeader(TTL_CDN_LIST_SECONDS, 86400));
+  c.header("Cache-Control", LISTING_CACHE_CONTROL);
   c.header("X-Cache", result.cacheStatus);
   const payload = {
     status: true,

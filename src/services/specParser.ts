@@ -1457,10 +1457,10 @@ export function parseDeviceDetailHtml(
 }
 
 /**
- * Formats a release date strictly preserving real precision from GSMArena:
- * - Exact day/month/year (Released -> Announced -> Exp. release) -> "DD/MM/YYYY" (e.g. "22/12/2026").
- * - Month + year only -> "MM/YYYY" (e.g. "12/2026") — NEVER fabricates day "01".
- * - Year only (within [2000, currentYear]) -> "YYYY" — NEVER fabricates "01/01/YYYY".
+ * Guarantees a complete DD/MM/YYYY release date string for every valid device:
+ * - Exact day/month/year (Released -> Announced -> Exp. release) -> "DD/MM/YYYY" (e.g. "11/03/2026").
+ * - Month + year only -> "01/MM/YYYY" (e.g. "01/03/2026", never short "03/2026").
+ * - Year only (within [2000, currentYear]) -> "01/01/YYYY" (never short "2026").
  */
 export function formatReleaseDateDDMMYYYY(
   announcedDate: string,
@@ -1485,33 +1485,30 @@ export function formatReleaseDateDDMMYYYY(
     }
   }
 
-  // Pass 2: month/year only -> MM/YYYY (NEVER invent day "01")
+  // Pass 2: month/year only -> normalize immediately to 01/MM/YYYY
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && parsed.hasMonth && isValidReleaseYear(parsed.year)) {
-      return `${pad2(parsed.month + 1)}/${parsed.year}`;
+      return `01/${pad2(parsed.month + 1)}/${parsed.year}`;
     }
   }
 
-  // Pass 3: year only (strictly within [2000, currentYear])
+  // Pass 3: year only (strictly within [2000, currentYear]) -> normalize to 01/01/YYYY
   for (const c of candidates) {
     const parsed = parseDateComponents(c);
     if (parsed && isValidReleaseYear(parsed.year)) {
-      return String(parsed.year);
+      return `01/01/${parsed.year}`;
     }
   }
 
-  return isValidReleaseYear(fallbackYear) ? String(fallbackYear) : '';
+  return isValidReleaseYear(fallbackYear) ? `01/01/${fallbackYear}` : '';
 }
 
 /**
  * Returns true only when the device actually carries a real day in its release/announcement metadata
- * (distinguishing e.g. "25/12/2026" from a padded "01/12/2026" summary).
+ * (never fooled by normalized "01/MM/YYYY" listing dates).
  */
 export function hasExactReleaseDay(device: DeviceDto): boolean {
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test((device.releaseDate ?? '').trim())) {
-    return true;
-  }
   return parseExactReleaseTimestamp(
     device.announced_date || device.specs?.summary?.announced_date || '',
     device.released_date ?? device.specs?.summary?.released_date ?? '',
@@ -1576,15 +1573,26 @@ export function formatBatteryLabel(batteryMah: number): string {
  * YYYYMMDD integer for deterministic newest -> oldest sorting.
  */
 export function releaseDateToSortableInt(device: DeviceDto): number {
+  const exact = parseExactReleaseTimestamp(
+    device.announced_date || device.specs?.summary?.announced_date || '',
+    device.released_date ?? device.specs?.summary?.released_date ?? '',
+    device.specs?.summary?.status_raw ?? '',
+  );
+  if (exact.timestampMs > 0) {
+    const dt = new Date(exact.timestampMs);
+    const year = dt.getUTCFullYear();
+    if (exact.hasMonth && exact.hasDay) {
+      return year * 10000 + (dt.getUTCMonth() + 1) * 100 + dt.getUTCDate();
+    }
+    if (exact.hasMonth) {
+      return year * 10000 + (dt.getUTCMonth() + 1) * 100;
+    }
+    return year * 10000;
+  }
+
   const formatted =
-    formatReleaseDateDDMMYYYY(
-      device.announced_date || device.specs?.summary?.announced_date || '',
-      device.released_date ?? device.specs?.summary?.released_date ?? '',
-      device.specs?.summary?.status_raw ?? '',
-      0,
-    ) ||
     device.releaseDate ||
-    (isValidReleaseYear(device.release_year) ? String(device.release_year) : '');
+    (isValidReleaseYear(device.release_year) ? `01/01/${device.release_year}` : '');
 
   const dmy = formatted.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (dmy) {
@@ -1606,14 +1614,7 @@ export function releaseDateToSortableInt(device: DeviceDto): number {
     return Number.parseInt(yr[1], 10) * 10000;
   }
 
-  const ts =
-    device.release_timestamp_ms && device.release_timestamp_ms > 0
-      ? device.release_timestamp_ms
-      : parseExactReleaseTimestamp(
-          device.announced_date,
-          device.released_date ?? device.specs?.summary?.released_date ?? '',
-          device.specs?.summary?.status_raw ?? '',
-        ).timestampMs;
+  const ts = device.release_timestamp_ms ?? 0;
   if (ts > 0) {
     const dt = new Date(ts);
     return dt.getUTCFullYear() * 10000 + (dt.getUTCMonth() + 1) * 100 + dt.getUTCDate();

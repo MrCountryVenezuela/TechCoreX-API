@@ -5,6 +5,7 @@ import type { BrandDto, DeviceDto, RawDeviceSummary } from '../types/dto.js';
 import {
   cacheService,
   TTL_DEVICE_SECONDS,
+  TTL_EXACT_DATE_SECONDS,
   TTL_LIST_SECONDS,
   TTL_SEARCH_SECONDS,
   type CacheResult,
@@ -32,10 +33,63 @@ import {
 
 const PAGE_SIZE = 20;
 const LISTING_HYDRATE_CONCURRENCY = 6;
-const HYDRATE_DEVICE_TIMEOUT_MS = 2800;
-const BRAND_HYDRATE_DEADLINE_MS = 8000;
-const LATEST_HYDRATE_DEADLINE_MS = 8000;
-const LATEST_HYDRATE_LIMIT = 32;
+const HYDRATE_DEVICE_TIMEOUT_MS = 2500;
+const BRAND_HYDRATE_LIMIT = 6;
+const BRAND_HYDRATE_DEADLINE_MS = 2800;
+const LATEST_HYDRATE_LIMIT = 12;
+const LATEST_HYDRATE_DEADLINE_MS = 3200;
+
+interface CachedExactDate {
+  releaseDate: string;
+  released_date: string;
+  announced_date: string;
+  release_year: number;
+  release_timestamp_ms: number;
+  hasExactDay: boolean;
+  display_size_inches?: number;
+  battery_mah?: number;
+}
+
+function cacheExactDateFromDevice(device: DeviceDto): void {
+  if (!device?.slug) return;
+  const formatted = withFormattedListingFields(device);
+  const entry: CachedExactDate = {
+    releaseDate: formatted.releaseDate ?? '',
+    released_date: formatted.released_date ?? formatted.specs?.summary?.released_date ?? '',
+    announced_date: formatted.announced_date || formatted.specs?.summary?.announced_date || '',
+    release_year: formatted.release_year,
+    release_timestamp_ms: formatted.release_timestamp_ms ?? 0,
+    hasExactDay: hasExactReleaseDay(formatted),
+    ...(formatted.display_size_inches > 0
+      ? { display_size_inches: formatted.display_size_inches }
+      : {}),
+    ...(formatted.battery_mah > 0 ? { battery_mah: formatted.battery_mah } : {}),
+  };
+  cacheService.set(`exact-date:${formatted.slug}`, entry, TTL_EXACT_DATE_SECONDS);
+}
+
+function applyCachedExactDate(device: DeviceDto): DeviceDto {
+  const cached = cacheService.get<CachedExactDate>(`exact-date:${device.slug}`)?.value;
+  if (!cached) return withFormattedListingFields(device);
+  const merged: DeviceDto = {
+    ...device,
+    releaseDate: cached.releaseDate || device.releaseDate,
+    released_date: cached.released_date || device.released_date,
+    announced_date: cached.announced_date || device.announced_date,
+    release_year: cached.release_year > 0 ? cached.release_year : device.release_year,
+    release_timestamp_ms:
+      cached.release_timestamp_ms > 0
+        ? cached.release_timestamp_ms
+        : device.release_timestamp_ms,
+    display_size_inches:
+      device.display_size_inches > 0
+        ? device.display_size_inches
+        : (cached.display_size_inches ?? device.display_size_inches),
+    battery_mah:
+      device.battery_mah > 0 ? device.battery_mah : (cached.battery_mah ?? device.battery_mah),
+  };
+  return withFormattedListingFields(merged);
+}
 
 function applyRegionalNote(device: DeviceDto, countryCode?: string): DeviceDto {
   const note = resolveRegionalNote(countryCode);
@@ -63,7 +117,7 @@ function mapSummariesInstant(
           : cached.value;
       return withFormattedListingFields(merged);
     }
-    return withFormattedListingFields(
+    return applyCachedExactDate(
       buildSummaryDeviceDto(summary, { isLatest: options?.isLatest }),
     );
   });
@@ -171,10 +225,11 @@ export async function getDevicesByBrand(
         })
         .map((e) => withFormattedListingFields(e.d));
 
-      // Hydrate every device on this page that lacks an exact DD/MM/YYYY date (or basic specs)
-      // in parallel with bounded concurrency (6) and 24h node-cache persistence.
+      // Fast non-blocking hydration: enrich at most the first 6 uncached devices on this page
+      // in a single parallel wave with strict 2500ms AbortSignal timeout and 7-day exact-date cache.
       const hydrated = await hydrateListingDevices(baseSorted, {
         concurrency: LISTING_HYDRATE_CONCURRENCY,
+        maxTargets: BRAND_HYDRATE_LIMIT,
         deadlineMs: BRAND_HYDRATE_DEADLINE_MS,
         perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
         hintBrandSlug: brand.slug,
@@ -235,6 +290,7 @@ export async function getDevicesByBrand(
 
 function needsListingHydration(device: DeviceDto): boolean {
   if (device.specs) return false;
+  if (cacheService.get<CachedExactDate>(`exact-date:${device.slug}`)) return false;
   const hasDisplay = Boolean(device.displaySize) && device.display_size_inches > 0;
   const hasBattery = Boolean(device.battery) && device.battery_mah > 0;
   const hasFullDate = hasExactReleaseDay(device);
@@ -247,11 +303,13 @@ async function hydrateSingleDevice(
 ): Promise<DeviceDto | null> {
   const fullCached = cacheService.get<DeviceDto>(`device:${slug}`);
   if (fullCached) {
+    cacheExactDateFromDevice(fullCached.value);
     return withFormattedListingFields(fullCached.value);
   }
 
   const lightCached = cacheService.get<DeviceDto>(`latest-detail:${slug}`);
   if (lightCached) {
+    cacheExactDateFromDevice(lightCached.value);
     return withFormattedListingFields(lightCached.value);
   }
 
@@ -259,22 +317,26 @@ async function hydrateSingleDevice(
     return null;
   }
 
+  const strictTimeoutMs = Math.min(HYDRATE_DEVICE_TIMEOUT_MS, options.timeoutMs);
   const result = await cacheService.getOrLoad<DeviceDto>(
     `latest-detail:${slug}`,
     TTL_DEVICE_SECONDS,
     async () => {
       const detailed = await fetchDeviceBySlug(slug, {
         hintBrandSlug: options.hintBrandSlug,
-        timeoutMs: options.timeoutMs,
+        timeoutMs: strictTimeoutMs,
         skipReviewFetch: true,
         maxRetries: 0,
         retryOn429: false,
       });
-      return withFormattedListingFields(detailed);
+      const formatted = withFormattedListingFields(detailed);
+      cacheExactDateFromDevice(formatted);
+      return formatted;
     },
     { swr: true, shouldCache: (d) => Boolean(d?.slug) },
   );
 
+  cacheExactDateFromDevice(result.value);
   return withFormattedListingFields(result.value);
 }
 
@@ -282,6 +344,7 @@ async function hydrateListingDevices(
   devices: DeviceDto[],
   options: {
     concurrency?: number;
+    maxTargets?: number;
     deadlineMs: number;
     perDeviceTimeoutMs?: number;
     hintBrandSlug?: string;
@@ -292,7 +355,9 @@ async function hydrateListingDevices(
 
   const seenTargets = new Set<string>();
   const targets: DeviceDto[] = [];
+  const limit = options.maxTargets ?? devices.length;
   for (const device of devices) {
+    if (targets.length >= limit) break;
     if (!needsListingHydration(device)) continue;
     if (seenTargets.has(device.slug)) continue;
     seenTargets.add(device.slug);
@@ -326,7 +391,7 @@ async function hydrateListingDevices(
 
   return devices.map((item) => {
     const hydrated = updates.get(item.slug);
-    if (!hydrated) return withFormattedListingFields(item);
+    if (!hydrated) return applyCachedExactDate(item);
     const merged =
       options.isLatest !== undefined
         ? { ...hydrated, is_latest: options.isLatest }
@@ -486,6 +551,7 @@ export async function getLatestDevices(
 
       const hydratedCandidates = await hydrateListingDevices(candidatesToHydrate, {
         concurrency: LISTING_HYDRATE_CONCURRENCY,
+        maxTargets: LATEST_HYDRATE_LIMIT,
         deadlineMs: LATEST_HYDRATE_DEADLINE_MS,
         perDeviceTimeoutMs: HYDRATE_DEVICE_TIMEOUT_MS,
         isLatest: true,
@@ -641,9 +707,15 @@ export async function getDeviceDetail(
   const result = await cacheService.getOrLoad<DeviceDto>(
     key,
     TTL_DEVICE_SECONDS,
-    () => fetchDeviceBySlug(normalized),
+    async () => {
+      const detailed = await fetchDeviceBySlug(normalized);
+      cacheExactDateFromDevice(detailed);
+      return detailed;
+    },
     { swr: true },
   );
+
+  cacheExactDateFromDevice(result.value);
 
   return {
     ...result,

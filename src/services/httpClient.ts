@@ -74,6 +74,7 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
     try {
       const response = await axios.get<string>(url, {
         timeout: timeoutMs,
+        signal: AbortSignal.timeout(timeoutMs),
         maxRedirects: 5,
         responseType: 'text',
         decompress: true,
@@ -143,7 +144,12 @@ export async function fetchHtml(url: string, options: FetchHtmlOptions = {}): Pr
 
       const axiosErr = error as AxiosError;
       const code = axiosErr.code ?? '';
-      const isTimeout = code === 'ECONNABORTED' || code === 'ETIMEDOUT';
+      const isTimeout =
+        code === 'ECONNABORTED' ||
+        code === 'ETIMEDOUT' ||
+        code === 'ERR_CANCELED' ||
+        axiosErr.name === 'TimeoutError' ||
+        axiosErr.name === 'AbortError';
       lastError = new UpstreamError(
         isTimeout
           ? `Upstream request timed out after ${timeoutMs}ms`

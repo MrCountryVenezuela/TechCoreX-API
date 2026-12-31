@@ -1,9 +1,10 @@
 import NodeCache from 'node-cache';
 
 export const TTL_LIST_SECONDS = 6 * 60 * 60; // 6 hours in-memory (/brands, /brands/:slug, /latest)
-export const TTL_CDN_LIST_SECONDS = 60 * 60; // 1 hour Vercel Edge CDN (s-maxage=3600)
+export const TTL_CDN_LIST_SECONDS = 30 * 60; // 30 minutes Vercel Edge CDN (s-maxage=1800)
 export const TTL_SEARCH_SECONDS = 60 * 60; // 1 hour (/search)
 export const TTL_DEVICE_SECONDS = 24 * 60 * 60; // 24 hours (/devices/:slug)
+export const TTL_EXACT_DATE_SECONDS = 7 * 24 * 60 * 60; // 7 days (604800s) exact GSMArena release dates
 export const TTL_MAKERS_SECONDS = 24 * 60 * 60; // 24 hours (makers.php3 directory)
 
 const MAX_STALE_ENTRIES = 2500;
