@@ -85,8 +85,36 @@ export async function getAllBrands(): Promise<CacheResult<BrandDto[]>> {
 export interface BrandPagePayload {
   items: DeviceDto[];
   page: number;
+  currentPage: number;
   hasNextPage: boolean;
   totalPages: number;
+}
+
+function isValidBrandPagePayload(payload: BrandPagePayload): boolean {
+  return (
+    Boolean(payload) &&
+    Array.isArray(payload.items) &&
+    payload.items.length > 0 &&
+    Number.isFinite(payload.page) &&
+    payload.page >= 1 &&
+    Number.isFinite(payload.currentPage) &&
+    payload.currentPage >= 1 &&
+    Number.isFinite(payload.totalPages) &&
+    payload.totalPages >= 1
+  );
+}
+
+export function purgeBrandCache(brandSlug?: string): number {
+  if (brandSlug) {
+    const normalized = brandSlug.trim().toLowerCase();
+    const brand = getBrandBySlug(normalized);
+    const maker = brand ? brand.gsmarenaMakerName.toLowerCase() : normalized;
+    return (
+      cacheService.deleteByPrefix(`brand:${normalized}:`) +
+      cacheService.deleteByPrefix(`raw-maker:${maker}:`)
+    );
+  }
+  return cacheService.deleteByPrefix('brand:') + cacheService.deleteByPrefix('raw-maker:');
 }
 
 export async function getDevicesByBrand(
@@ -105,20 +133,41 @@ export async function getDevicesByBrand(
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
-      const items = mapSummariesInstant(listing.items).filter(
+      const filtered = mapSummariesInstant(listing.items).filter(
         (d) =>
           (d.release_year === 0 || d.release_year >= 2000) &&
           !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui),
       );
-      items.sort((a, b) => b.release_year - a.release_year);
+      // Stable sort: prefer real release_timestamp_ms descending when present, preserving listing order on ties.
+      const items = filtered
+        .map((d, idx) => ({ d, idx }))
+        .sort((a, b) => {
+          const ta = a.d.release_timestamp_ms ?? 0;
+          const tb = b.d.release_timestamp_ms ?? 0;
+          if (ta > 0 && tb > 0 && ta !== tb) {
+            return tb - ta;
+          }
+          return a.idx - b.idx;
+        })
+        .map((e) => e.d);
+
+      const currentPage = listing.currentPage || listing.page || safePage;
+      const hasNextPage = listing.hasNextPage;
+      const totalPages = Math.max(1, listing.totalPages, currentPage + (hasNextPage ? 1 : 0));
+
       return {
         items,
-        page: listing.page,
-        hasNextPage: listing.hasNextPage,
-        totalPages: listing.totalPages,
+        page: currentPage,
+        currentPage,
+        hasNextPage,
+        totalPages,
       };
     },
-    { shouldCache: (payload) => payload.items.length > 0, swr: true },
+    {
+      isValid: isValidBrandPagePayload,
+      shouldCache: isValidBrandPagePayload,
+      swr: true,
+    },
   );
 
   return {

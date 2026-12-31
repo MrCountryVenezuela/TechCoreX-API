@@ -862,49 +862,76 @@ var CacheService = class {
   getStale(key) {
     return this.staleStore.get(key);
   }
+  delete(key) {
+    this.cache.del(key);
+    this.staleStore.delete(key);
+  }
+  deleteByPrefix(prefix) {
+    let removed = 0;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cache.del(key);
+        removed++;
+      }
+    }
+    for (const key of [...this.staleStore.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.staleStore.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
   triggerRefresh(key, ttlSeconds, loader, options) {
     const existingPromise = this.inFlight.get(key);
     if (existingPromise) {
       return existingPromise;
     }
     const loadPromise = (async () => {
-      const value = await loader();
-      const shouldCache = options?.shouldCache ? options.shouldCache(value) : true;
-      if (shouldCache) {
-        return this.set(key, value, ttlSeconds);
+      try {
+        const value = await loader();
+        const shouldCache = options?.shouldCache ? options.shouldCache(value) : true;
+        const isValid = options?.isValid ? options.isValid(value) : true;
+        if (shouldCache && isValid) {
+          return this.set(key, value, ttlSeconds);
+        }
+        return { value, storedAtMs: Date.now() };
+      } finally {
+        this.inFlight.delete(key);
       }
-      return { value, storedAtMs: Date.now() };
     })();
     this.inFlight.set(key, loadPromise);
-    loadPromise.finally(() => {
-      this.inFlight.delete(key);
-    });
     return loadPromise;
   }
   /**
    * Resolves a cache key using node-cache + single-flight request coalescing +
    * stale-while-revalidate (serves stale immediately and refreshes in background).
+   * Automatically purges corrupt or empty entries when `isValid` returns false.
    */
   async getOrLoad(key, ttlSeconds, loader, options) {
+    const isValid = options?.isValid;
     const cached = this.get(key);
     if (cached) {
-      return {
-        value: cached.value,
-        cacheStatus: "HIT",
-        storedAtMs: cached.storedAtMs
-      };
-    }
-    if (options?.swr !== false) {
-      const stale = this.getStale(key);
-      if (stale) {
-        void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
-        });
+      if (!isValid || isValid(cached.value)) {
         return {
-          value: stale.value,
-          cacheStatus: "STALE",
-          storedAtMs: stale.storedAtMs
+          value: cached.value,
+          cacheStatus: "HIT",
+          storedAtMs: cached.storedAtMs
         };
       }
+      this.cache.del(key);
+    }
+    const stale = this.getStale(key);
+    if (stale && isValid && !isValid(stale.value)) {
+      this.staleStore.delete(key);
+    } else if (stale && options?.swr !== false) {
+      void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
+      });
+      return {
+        value: stale.value,
+        cacheStatus: "STALE",
+        storedAtMs: stale.storedAtMs
+      };
     }
     try {
       const entry = await this.triggerRefresh(key, ttlSeconds, loader, options);
@@ -914,12 +941,12 @@ var CacheService = class {
         storedAtMs: entry.storedAtMs
       };
     } catch (error) {
-      const stale = this.getStale(key);
-      if (stale) {
+      const fallbackStale = this.getStale(key);
+      if (fallbackStale && (!isValid || isValid(fallbackStale.value))) {
         return {
-          value: stale.value,
+          value: fallbackStale.value,
           cacheStatus: "STALE",
-          storedAtMs: stale.storedAtMs
+          storedAtMs: fallbackStale.storedAtMs
         };
       }
       throw error;
@@ -952,7 +979,7 @@ var cacheService = new CacheService();
 var EXCLUDED_NAME_PATTERNS = [
   /\bwatch(es|\d+)?\b/i,
   /\bsmartwatch\d*\b/i,
-  /\bband\s*\d*/i,
+  /\bband\s*\d*\b/i,
   /\bmi\s*band\b/i,
   /\bgear\s*(s\d|fit|live|iconx|vr|360)?\b/i,
   /\bfit\s*\d+\b/i,
@@ -993,8 +1020,10 @@ var EXCLUDED_NAME_PATTERNS = [
   /\bcharger\b/i,
   /\bpower\s*bank\b/i,
   /\bvision\s*pro\b/i,
-  /\bvr\b/i,
-  /\bxr\b/i
+  /\bgear\s*vr\b/i,
+  /\bvr\s*(headset|glasses|goggles|one|box)\b/i,
+  /\b(galaxy|android|apple)\s+xr\b/i,
+  /\bxr\s*(headset|glasses|goggles)\b/i
 ];
 var EXCLUDED_TOOLTIP_PATTERNS = [
   /\b(smartwatch|fitness\s+band|wireless\s+earbuds|smart\s+ring|laptop|router|television)\b/i,
@@ -2210,13 +2239,17 @@ function parseDeviceList($, selector, hintBrandSlug, requiredBrand) {
   $(selector).each((_, el) => {
     const $a = $(el);
     const href = ($a.attr("href") ?? "").trim();
-    if (!href || !href.endsWith(".php") || href.includes("-phones-")) return;
+    if (!href || !/\.php(?:[?#]|$)/i.test(href)) return;
+    if (/(?:^|\/)[a-z0-9_-]+-phones-(?:f-)?\d+/i.test(href)) return;
     const $img = $a.find("img").first();
-    const imageUrl = ($img.attr("src") ?? "").trim() || null;
+    const imageUrl = ($img.attr("src") ?? $img.attr("data-src") ?? "").trim() || null;
     const tooltip = ($img.attr("title") ?? "").trim();
-    const $label = $a.find("strong span, span").first();
+    const $label = $a.find("strong span, strong, span").first();
     const rawHtml = ($label.length ? $label.html() : $a.html()) ?? "";
-    const rawName = loadHtml2(`<div>${rawHtml.replace(/<br\s*\/?>/gi, " ")}</div>`)("div").text().replace(/\s+/g, " ").trim();
+    let rawName = loadHtml2(`<div>${rawHtml.replace(/<br\s*\/?>/gi, " ")}</div>`)("div").text().replace(/\s+/g, " ").trim();
+    if (!rawName) {
+      rawName = ($img.attr("alt") ?? $a.text() ?? "").replace(/\s+/g, " ").trim();
+    }
     if (!rawName) return;
     const hintBrand = requiredBrand ?? (hintBrandSlug ? BRANDS.find((b) => b.slug === hintBrandSlug) : void 0);
     const effectiveRawName = hintBrand && !rawName.toLowerCase().startsWith(hintBrand.gsmarenaMakerName.toLowerCase()) ? `${hintBrand.parentBrandSlug ? hintBrand.gsmarenaMakerName : hintBrand.name} ${rawName}` : rawName;
@@ -2289,98 +2322,204 @@ async function resolveBrandPath(brand) {
 }
 var MIN_RELEASE_YEAR = 2e3;
 var TTL_RAW_PAGE_SECONDS = 6 * 60 * 60;
+var EXPECTED_CARDS_PER_PAGE = 40;
 function extractYearFromTooltip(tooltip) {
   if (!tooltip) return null;
   const announcedMatch = tooltip.match(/Announced\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
   if (announcedMatch) return Number.parseInt(announcedMatch[1], 10);
-  const anyMatch = tooltip.match(/\b(199\d|20\d{2})\b/);
-  return anyMatch ? Number.parseInt(anyMatch[1], 10) : null;
+  const statusMatch = tooltip.match(/\b(?:released|exp\.\s*release)\s+(?:[A-Za-z]+\s+)?(199\d|20\d{2})\b/i);
+  if (statusMatch) return Number.parseInt(statusMatch[1], 10);
+  const safeMatch = tooltip.match(
+    /\b(199\d|20\d{2})\b(?!\s*(?:mAh|Wh|nits?|Hz|GB|MB|TB|MP|mm|g|W|px|p|x)\b)/i
+  );
+  return safeMatch ? Number.parseInt(safeMatch[1], 10) : null;
 }
-function buildPageUrl(basePath, page) {
-  if (page <= 1) return `${BASE_URL}/${basePath}`;
-  const match = basePath.match(/^([a-z0-9_-]+)-phones-(\d+)\.php$/i);
+function buildPageUrl(basePath, page, pageTemplate) {
+  const cleanBase = basePath.trim().replace(/^\/+/, "");
+  if (page <= 1) return `${BASE_URL}/${cleanBase}`;
+  if (pageTemplate && /-p\d+\.php(?:[?#]|$)/i.test(pageTemplate)) {
+    return `${BASE_URL}/${pageTemplate.replace(/^\/+/, "").replace(/-p\d+(\.php(?:[?#]|$))/i, `-p${page}$1`)}`;
+  }
+  const match = cleanBase.match(/^([a-z0-9_-]+)-phones-(\d+)\.php$/i);
   if (match) {
     return `${BASE_URL}/${match[1]}-phones-f-${match[2]}-0-p${page}.php`;
   }
-  const pagedMatch = basePath.match(/^([a-z0-9_-]+)-phones-f-(\d+)-0-p\d+\.php$/i);
+  const pagedMatch = cleanBase.match(/^([a-z0-9_-]+)-phones-f-(\d+)-(\d+)-p\d+\.php$/i);
   if (pagedMatch) {
-    return `${BASE_URL}/${pagedMatch[1]}-phones-f-${pagedMatch[2]}-0-p${page}.php`;
+    return `${BASE_URL}/${pagedMatch[1]}-phones-f-${pagedMatch[2]}-${pagedMatch[3]}-p${page}.php`;
   }
-  return `${BASE_URL}/${basePath}`;
+  return `${BASE_URL}/${cleanBase}`;
 }
-function parsePaginationMeta($, currentPage) {
+function parsePaginationMeta($, currentPage, options) {
   let maxPage = currentPage;
-  $(".nav-pages a, .nav-pages strong").each((_, el) => {
+  let pageTemplate;
+  const inspectEl = (_, el) => {
     const $el = $(el);
-    const text = $el.text().trim();
+    const text = $el.text().replace(/\s+/g, " ").trim();
     if (/^\d+$/.test(text)) {
       const n = Number.parseInt(text, 10);
       if (Number.isFinite(n) && n > maxPage) maxPage = n;
     }
     const href = ($el.attr("href") ?? "").trim();
-    const hrefMatch = href.match(/-p(\d+)\.php$/i);
+    if (!href) return;
+    const hrefMatch = href.match(/-p(\d+)\.php(?:[?#]|$)/i);
     if (hrefMatch) {
       const n = Number.parseInt(hrefMatch[1], 10);
       if (Number.isFinite(n) && n > maxPage) maxPage = n;
+      if (!pageTemplate) {
+        pageTemplate = href;
+      }
+    }
+  };
+  $(
+    '.nav-pages a, .nav-pages strong, .review-nav a[href*="-p"], .nav-pages-prevnext a, a.pages-next, a.prevnextbutton, link[rel="next"]'
+  ).each(inspectEl);
+  const nextCandidates = $(
+    '.nav-pages a.prevnextbutton[title*="Next" i], .review-nav a.prevnextbutton[title*="Next" i], a.pages-next, a[title="Next page" i], link[rel="next"]'
+  );
+  let nextEnabled = false;
+  nextCandidates.each((_, el) => {
+    const $btn = $(el);
+    if ($btn.hasClass("disabled")) return;
+    const href = ($btn.attr("href") ?? "").trim();
+    if (!href || href === "#") return;
+    const targetMatch = href.match(/-p(\d+)\.php(?:[?#]|$)/i);
+    if (targetMatch && Number.parseInt(targetMatch[1], 10) <= currentPage) return;
+    nextEnabled = true;
+    if (!pageTemplate && targetMatch) {
+      pageTemplate = href;
     }
   });
-  const nextBtn = $('.nav-pages a.prevnextbutton[title="Next page"], .nav-pages a.pages-next, .nav-pages a:contains("Next")');
-  const nextEnabled = nextBtn.length > 0 && !nextBtn.hasClass("disabled");
+  const expectedCount = options?.expectedDeviceCount ?? 0;
+  const rawCount = options?.rawCardCount ?? 0;
+  const effectivePerPage = rawCount >= 25 ? rawCount : EXPECTED_CARDS_PER_PAGE;
+  if (expectedCount > effectivePerPage * maxPage && rawCount >= 20) {
+    const estimated = Math.ceil(expectedCount / effectivePerPage);
+    if (estimated > maxPage) {
+      maxPage = estimated;
+    }
+  }
   const hasNextPage = currentPage < maxPage || nextEnabled;
   if (hasNextPage && maxPage <= currentPage) {
     maxPage = currentPage + 1;
   }
-  return { totalPages: Math.max(1, maxPage), hasNextPage };
+  return { totalPages: Math.max(1, maxPage), hasNextPage, pageTemplate };
 }
-async function fetchRawMakerPage(makerKey, basePath, upstreamPage, hintBrandSlug) {
+function isValidRawPage(page, expectedDeviceCount = 0, upstreamPage = 1) {
+  if (!page || !Array.isArray(page.items)) return false;
+  if (!Number.isFinite(page.totalPages) || page.totalPages < 1) return false;
+  if (page.items.length === 0 && !page.reachedPre2000) return false;
+  if (upstreamPage === 1 && expectedDeviceCount >= 30 && page.rawCardCount < 10 && page.totalPages <= 1 && !page.hasNextPage) {
+    return false;
+  }
+  return true;
+}
+function parseRawMakerPageHtml(html, upstreamPage, hintBrandSlug, expectedDeviceCount = 0) {
+  const $ = loadHtml2(html);
+  let rawCardCount = $(".makers ul li").length;
+  let rawItems = parseDeviceList($, ".makers ul li a", hintBrandSlug);
+  if (rawItems.length === 0 && rawCardCount === 0) {
+    rawCardCount = $(".section-body ul li").length;
+    rawItems = parseDeviceList($, ".section-body ul li a", hintBrandSlug);
+  }
+  if (rawItems.length === 0) {
+    const fallbackLinks = $('div.makers a[href$=".php"]').length;
+    if (fallbackLinks > 0) {
+      rawCardCount = Math.max(rawCardCount, fallbackLinks);
+      rawItems = parseDeviceList($, 'div.makers a[href$=".php"]', hintBrandSlug);
+    }
+  }
+  const { totalPages, hasNextPage, pageTemplate } = parsePaginationMeta($, upstreamPage, {
+    expectedDeviceCount,
+    rawCardCount
+  });
+  let datedCount = 0;
+  let pre2000Count = 0;
+  const recentYears = [];
+  const filtered = [];
+  for (const item of rawItems) {
+    const year = extractYearFromTooltip(item.tooltip);
+    if (year !== null) {
+      datedCount++;
+      recentYears.push(year);
+      if (year < MIN_RELEASE_YEAR) {
+        pre2000Count++;
+        continue;
+      }
+    }
+    filtered.push(item);
+  }
+  const tailYears = recentYears.slice(-3);
+  const tailAllPre2000 = tailYears.length >= 2 && tailYears.every((y) => y < MIN_RELEASE_YEAR);
+  const majorityPre2000 = datedCount > 0 && pre2000Count >= Math.max(2, Math.ceil(datedCount * 0.5));
+  const allPre2000 = datedCount > 0 && pre2000Count === datedCount;
+  const reachedPre2000 = allPre2000 || upstreamPage > 1 && (tailAllPre2000 || majorityPre2000);
+  return {
+    items: filtered,
+    rawCardCount,
+    totalPages,
+    hasNextPage,
+    reachedPre2000,
+    pageTemplate
+  };
+}
+async function fetchRawMakerPage(makerKey, basePath, upstreamPage, hintBrandSlug, expectedDeviceCount = 0, pageTemplate) {
   const cacheKey = `raw-maker:${makerKey.toLowerCase()}:p${upstreamPage}`;
   const cached = await cacheService.getOrLoad(
     cacheKey,
     TTL_RAW_PAGE_SECONDS,
     async () => {
-      const url = buildPageUrl(basePath, upstreamPage);
+      const url = buildPageUrl(basePath, upstreamPage, pageTemplate);
       const html = await fetchHtml(url, { referer: `${BASE_URL}/makers.php3` });
-      const $ = loadHtml2(html);
-      const rawItems = parseDeviceList($, ".makers ul li a", hintBrandSlug);
-      const { totalPages, hasNextPage } = parsePaginationMeta($, upstreamPage);
-      let reachedPre2000 = false;
-      const filtered = [];
-      for (const item of rawItems) {
-        const year = extractYearFromTooltip(item.tooltip);
-        if (year !== null && year < MIN_RELEASE_YEAR) {
-          reachedPre2000 = true;
-          continue;
-        }
-        filtered.push(item);
-      }
-      return { items: filtered, totalPages, hasNextPage, reachedPre2000 };
+      return parseRawMakerPageHtml(html, upstreamPage, hintBrandSlug, expectedDeviceCount);
     },
-    { swr: true, shouldCache: (p) => p.items.length > 0 || p.reachedPre2000 }
+    {
+      swr: true,
+      isValid: (p) => isValidRawPage(p, expectedDeviceCount, upstreamPage),
+      shouldCache: (p) => isValidRawPage(p, expectedDeviceCount, upstreamPage)
+    }
   );
   return cached.value;
 }
 async function fetchBrandListing(brand, page, pageSize = 20) {
   const safePage = Math.max(1, Math.floor(page));
-  const basePath = await resolveBrandPath(brand);
+  let basePath = brand.gsmarenaPath;
+  let expectedDeviceCount = 0;
+  try {
+    const makers = await fetchMakersDirectory();
+    const match = makers[brand.gsmarenaMakerName.toLowerCase()];
+    if (match?.path) {
+      basePath = match.path;
+      expectedDeviceCount = match.deviceCount;
+    }
+  } catch {
+  }
   const needsFiltering = Boolean(brand.includePattern || brand.excludePattern);
   if (!needsFiltering) {
+    const page1Cached = safePage > 1 ? cacheService.get(`raw-maker:${brand.gsmarenaMakerName.toLowerCase()}:p1`)?.value?.pageTemplate : void 0;
     const rawPage = await fetchRawMakerPage(
       brand.gsmarenaMakerName,
       basePath,
       safePage,
-      brand.slug
+      brand.slug,
+      expectedDeviceCount,
+      page1Cached
     );
     const items = rawPage.items.filter((item) => matchesBrandRule(brand, item.rawName));
-    const sorted = [...items].sort((a, b) => {
-      const ya = extractYearFromTooltip(a.tooltip) ?? 0;
-      const yb = extractYearFromTooltip(b.tooltip) ?? 0;
-      return yb - ya;
-    });
+    const sorted = items.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
+      if (a.year !== null && b.year !== null && a.year !== b.year) {
+        return b.year - a.year;
+      }
+      return a.idx - b.idx;
+    }).map((e) => e.item);
+    const hasNextPage2 = rawPage.hasNextPage && !rawPage.reachedPre2000;
+    const totalPages = rawPage.reachedPre2000 ? Math.max(1, safePage) : Math.max(1, rawPage.totalPages, safePage + (hasNextPage2 ? 1 : 0));
     return {
       items: sorted,
       page: safePage,
-      hasNextPage: rawPage.hasNextPage && !rawPage.reachedPre2000,
-      totalPages: rawPage.totalPages
+      currentPage: safePage,
+      hasNextPage: hasNextPage2,
+      totalPages
     };
   }
   const collected = [];
@@ -2391,6 +2530,7 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
   let parentTotalPages = 1;
   let parentHasNext = true;
   let totalRawScanned = 0;
+  let discoveredTemplate;
   while (upstreamPage <= maxScanBudget) {
     let rawPage;
     try {
@@ -2398,12 +2538,17 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
         brand.gsmarenaMakerName,
         basePath,
         upstreamPage,
-        brand.parentBrandSlug ?? brand.slug
+        brand.parentBrandSlug ?? brand.slug,
+        expectedDeviceCount,
+        discoveredTemplate
       );
     } catch (error) {
       if (upstreamPage === 1) throw error;
       parentHasNext = false;
       break;
+    }
+    if (rawPage.pageTemplate && !discoveredTemplate) {
+      discoveredTemplate = rawPage.pageTemplate;
     }
     parentTotalPages = Math.max(parentTotalPages, rawPage.totalPages);
     totalRawScanned += rawPage.items.length;
@@ -2426,23 +2571,24 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
     }
     upstreamPage++;
   }
-  collected.sort((a, b) => {
-    const ya = extractYearFromTooltip(a.tooltip) ?? 0;
-    const yb = extractYearFromTooltip(b.tooltip) ?? 0;
-    return yb - ya;
-  });
+  const sortedCollected = collected.map((item, idx) => ({ item, idx, year: extractYearFromTooltip(item.tooltip) })).sort((a, b) => {
+    if (a.year !== null && b.year !== null && a.year !== b.year) {
+      return b.year - a.year;
+    }
+    return a.idx - b.idx;
+  }).map((e) => e.item);
   const start = (safePage - 1) * pageSize;
-  const pageItems = collected.slice(start, start + pageSize);
-  const moreAlreadyCollected = collected.length > start + pageSize;
+  const pageItems = sortedCollected.slice(start, start + pageSize);
+  const moreAlreadyCollected = sortedCollected.length > start + pageSize;
   const hasNextPage = moreAlreadyCollected || parentHasNext;
   let estimatedTotalPages;
   if (!parentHasNext && upstreamPage >= parentTotalPages) {
-    estimatedTotalPages = Math.max(1, Math.ceil(collected.length / pageSize));
+    estimatedTotalPages = Math.max(1, Math.ceil(sortedCollected.length / pageSize));
   } else {
-    const density = totalRawScanned > 0 ? collected.length / totalRawScanned : 0.25;
-    const avgParentPerPage = upstreamPage > 0 ? totalRawScanned / upstreamPage : 40;
+    const density = totalRawScanned > 0 ? sortedCollected.length / totalRawScanned : 0.25;
+    const avgParentPerPage = upstreamPage > 0 ? totalRawScanned / upstreamPage : EXPECTED_CARDS_PER_PAGE;
     const estimatedTotalItems = Math.max(
-      collected.length,
+      sortedCollected.length,
       Math.round(parentTotalPages * avgParentPerPage * Math.max(density, 0.08))
     );
     estimatedTotalPages = Math.max(safePage + (hasNextPage ? 1 : 0), Math.ceil(estimatedTotalItems / pageSize));
@@ -2450,6 +2596,7 @@ async function fetchBrandListing(brand, page, pageSize = 20) {
   return {
     items: pageItems,
     page: safePage,
+    currentPage: safePage,
     hasNextPage,
     totalPages: Math.max(1, estimatedTotalPages)
   };
@@ -2673,6 +2820,9 @@ async function getAllBrands() {
     { swr: true }
   );
 }
+function isValidBrandPagePayload(payload) {
+  return Boolean(payload) && Array.isArray(payload.items) && payload.items.length > 0 && Number.isFinite(payload.page) && payload.page >= 1 && Number.isFinite(payload.currentPage) && payload.currentPage >= 1 && Number.isFinite(payload.totalPages) && payload.totalPages >= 1;
+}
 async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
   const brand = getBrandBySlug(brandSlug);
   if (!brand) {
@@ -2684,18 +2834,33 @@ async function getDevicesByBrand(brandSlug, page = 1, countryCode) {
     TTL_LIST_SECONDS,
     async () => {
       const listing = await fetchBrandListing(brand, safePage, PAGE_SIZE);
-      const items = mapSummariesInstant(listing.items).filter(
+      const filtered = mapSummariesInstant(listing.items).filter(
         (d) => (d.release_year === 0 || d.release_year >= 2e3) && !isExcludedDevice(`${d.brand_name} ${d.model_name}`, d.slug, d.os_and_ui)
       );
-      items.sort((a, b) => b.release_year - a.release_year);
+      const items = filtered.map((d, idx) => ({ d, idx })).sort((a, b) => {
+        const ta = a.d.release_timestamp_ms ?? 0;
+        const tb = b.d.release_timestamp_ms ?? 0;
+        if (ta > 0 && tb > 0 && ta !== tb) {
+          return tb - ta;
+        }
+        return a.idx - b.idx;
+      }).map((e) => e.d);
+      const currentPage = listing.currentPage || listing.page || safePage;
+      const hasNextPage = listing.hasNextPage;
+      const totalPages = Math.max(1, listing.totalPages, currentPage + (hasNextPage ? 1 : 0));
       return {
         items,
-        page: listing.page,
-        hasNextPage: listing.hasNextPage,
-        totalPages: listing.totalPages
+        page: currentPage,
+        currentPage,
+        hasNextPage,
+        totalPages
       };
     },
-    { shouldCache: (payload) => payload.items.length > 0, swr: true }
+    {
+      isValid: isValidBrandPagePayload,
+      shouldCache: isValidBrandPagePayload,
+      swr: true
+    }
   );
   return {
     ...result,
@@ -2924,6 +3089,7 @@ apiRouter.get("/brands/:slug", async (c) => {
     data: result.value.items,
     brand: slug.toLowerCase(),
     page: result.value.page,
+    currentPage: result.value.currentPage,
     totalPages: result.value.totalPages,
     hasNextPage: result.value.hasNextPage,
     total: result.value.items.length,

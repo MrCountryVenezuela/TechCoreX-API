@@ -57,6 +57,7 @@ apiRouter.get('/brands/:slug', async (c) => {
     data: result.value.items,
     brand: slug.toLowerCase(),
     page: result.value.page,
+    currentPage: result.value.currentPage,
     totalPages: result.value.totalPages,
     hasNextPage: result.value.hasNextPage,
     total: result.value.items.length,

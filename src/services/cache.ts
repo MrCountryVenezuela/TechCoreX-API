@@ -54,11 +54,33 @@ class CacheService {
     return this.staleStore.get(key) as StoredEntry<T> | undefined;
   }
 
+  delete(key: string): void {
+    this.cache.del(key);
+    this.staleStore.delete(key);
+  }
+
+  deleteByPrefix(prefix: string): number {
+    let removed = 0;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.cache.del(key);
+        removed++;
+      }
+    }
+    for (const key of [...this.staleStore.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.staleStore.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   private triggerRefresh<T>(
     key: string,
     ttlSeconds: number,
     loader: () => Promise<T>,
-    options?: { shouldCache?: (value: T) => boolean },
+    options?: { shouldCache?: (value: T) => boolean; isValid?: (value: T) => boolean },
   ): Promise<StoredEntry<T>> {
     const existingPromise = this.inFlight.get(key) as Promise<StoredEntry<T>> | undefined;
     if (existingPromise) {
@@ -66,18 +88,20 @@ class CacheService {
     }
 
     const loadPromise = (async (): Promise<StoredEntry<T>> => {
-      const value = await loader();
-      const shouldCache = options?.shouldCache ? options.shouldCache(value) : true;
-      if (shouldCache) {
-        return this.set(key, value, ttlSeconds);
+      try {
+        const value = await loader();
+        const shouldCache = options?.shouldCache ? options.shouldCache(value) : true;
+        const isValid = options?.isValid ? options.isValid(value) : true;
+        if (shouldCache && isValid) {
+          return this.set(key, value, ttlSeconds);
+        }
+        return { value, storedAtMs: Date.now() };
+      } finally {
+        this.inFlight.delete(key);
       }
-      return { value, storedAtMs: Date.now() };
     })();
 
     this.inFlight.set(key, loadPromise);
-    loadPromise.finally(() => {
-      this.inFlight.delete(key);
-    });
 
     return loadPromise;
   }
@@ -85,35 +109,46 @@ class CacheService {
   /**
    * Resolves a cache key using node-cache + single-flight request coalescing +
    * stale-while-revalidate (serves stale immediately and refreshes in background).
+   * Automatically purges corrupt or empty entries when `isValid` returns false.
    */
   async getOrLoad<T>(
     key: string,
     ttlSeconds: number,
     loader: () => Promise<T>,
-    options?: { shouldCache?: (value: T) => boolean; swr?: boolean },
+    options?: {
+      shouldCache?: (value: T) => boolean;
+      isValid?: (value: T) => boolean;
+      swr?: boolean;
+    },
   ): Promise<CacheResult<T>> {
+    const isValid = options?.isValid;
+
     const cached = this.get<T>(key);
     if (cached) {
-      return {
-        value: cached.value,
-        cacheStatus: 'HIT',
-        storedAtMs: cached.storedAtMs,
-      };
-    }
-
-    // Stale-while-revalidate: serve last known value instantly and revalidate in background.
-    if (options?.swr !== false) {
-      const stale = this.getStale<T>(key);
-      if (stale) {
-        void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
-          // Keep stale copy silently if background revalidation fails.
-        });
+      if (!isValid || isValid(cached.value)) {
         return {
-          value: stale.value,
-          cacheStatus: 'STALE',
-          storedAtMs: stale.storedAtMs,
+          value: cached.value,
+          cacheStatus: 'HIT',
+          storedAtMs: cached.storedAtMs,
         };
       }
+      // Purge corrupt/empty cached entry so it is never served again.
+      this.cache.del(key);
+    }
+
+    // Stale-while-revalidate: serve last known valid value instantly and revalidate in background.
+    const stale = this.getStale<T>(key);
+    if (stale && isValid && !isValid(stale.value)) {
+      this.staleStore.delete(key);
+    } else if (stale && options?.swr !== false) {
+      void this.triggerRefresh(key, ttlSeconds, loader, options).catch(() => {
+        // Keep valid stale copy silently if background revalidation fails.
+      });
+      return {
+        value: stale.value,
+        cacheStatus: 'STALE',
+        storedAtMs: stale.storedAtMs,
+      };
     }
 
     try {
@@ -124,12 +159,12 @@ class CacheService {
         storedAtMs: entry.storedAtMs,
       };
     } catch (error) {
-      const stale = this.getStale<T>(key);
-      if (stale) {
+      const fallbackStale = this.getStale<T>(key);
+      if (fallbackStale && (!isValid || isValid(fallbackStale.value))) {
         return {
-          value: stale.value,
+          value: fallbackStale.value,
           cacheStatus: 'STALE',
-          storedAtMs: stale.storedAtMs,
+          storedAtMs: fallbackStale.storedAtMs,
         };
       }
       throw error;

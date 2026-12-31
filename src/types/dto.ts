@@ -7,6 +7,7 @@ export interface ApiEnvelope<T> {
   timestamp?: string;
   timestamp_ms?: number;
   page?: number;
+  currentPage?: number;
   totalPages?: number;
   hasNextPage?: boolean;
   total?: number;

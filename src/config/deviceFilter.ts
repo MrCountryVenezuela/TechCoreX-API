@@ -7,7 +7,7 @@ import type { DeviceTypeKey } from '../types/dto.js';
 const EXCLUDED_NAME_PATTERNS: RegExp[] = [
   /\bwatch(es|\d+)?\b/i,
   /\bsmartwatch\d*\b/i,
-  /\bband\s*\d*/i,
+  /\bband\s*\d*\b/i,
   /\bmi\s*band\b/i,
   /\bgear\s*(s\d|fit|live|iconx|vr|360)?\b/i,
   /\bfit\s*\d+\b/i,
@@ -48,8 +48,10 @@ const EXCLUDED_NAME_PATTERNS: RegExp[] = [
   /\bcharger\b/i,
   /\bpower\s*bank\b/i,
   /\bvision\s*pro\b/i,
-  /\bvr\b/i,
-  /\bxr\b/i,
+  /\bgear\s*vr\b/i,
+  /\bvr\s*(headset|glasses|goggles|one|box)\b/i,
+  /\b(galaxy|android|apple)\s+xr\b/i,
+  /\bxr\s*(headset|glasses|goggles)\b/i,
 ];
 
 const EXCLUDED_TOOLTIP_PATTERNS: RegExp[] = [
